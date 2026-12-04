@@ -1,5 +1,8 @@
-# Upstream sceptre-bennu/Dockerfile + two deviations. The upstream worktree has uncommitted WIP that does not compile, so build from a clean HEAD export:
-#   git -C ~/git/sceptre-bennu archive HEAD | tar -x -C .build/bennu-src; docker build -f images/docker/bennu-arm64.Dockerfile -t bennu:arm64 .build/bennu-src
+# sceptre-bennu v2026.12.03 Dockerfile + one deviation. Build from a clean tag export:
+#   git -C ~/git/sceptre-bennu archive v2026.12.03 | tar -x -C .build/bennu-src-v2026.12.03
+#   docker build -f images/docker/bennu-arm64.Dockerfile -t bennu:arm64 .build/bennu-src-v2026.12.03
+# Upstream now builds pyzmq against the draft libzmq and no longer vendors an x86 libzmq.a, so the
+# old deviations 2 and 3 are gone.
 ARG REGISTRY_IMAGE="ubuntu:22.04"
 ARG PIP_INDEX="https://pypi.org/"
 ARG PIP_INDEX_URL="https://pypi.org/simple"
@@ -8,36 +11,47 @@ ARG PIP_INDEX_URL="https://pypi.org/simple"
 FROM ${REGISTRY_IMAGE} AS pybuilder
 
 ENV DEBIAN_FRONTEND="noninteractive" \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    LC_ALL="C.UTF-8"
+
+# PEP 668 (Ubuntu 24.04+) marks the system python "externally managed". These are single-purpose build/runtime
+# images, and the final stage copies /usr/local (pybennu + its entry points) from pybuilder, so install into the
+# system python on purpose instead of a venv (a venv would have to be relocated and put on PATH in every consumer).
+# Env vars rather than --break-system-packages: pip < 23.0.1 (Ubuntu 22.04) rejects the flag but ignores unknown env.
+ENV PIP_BREAK_SYSTEM_PACKAGES=1 \
+    UV_BREAK_SYSTEM_PACKAGES=1
 
 RUN apt-get update \
   && apt-get install -y \
     build-essential cmake git wget python3-dev python3-pip \
     libfreetype6-dev liblapack-dev libboost-dev \
-    ninja-build pipx \
+    ninja-build pipx libarchive-tools \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*
 
+# NOTE: sources are unpacked with bsdtar: GNU tar 1.35 on Ubuntu 26.04 fails under Docker Desktop Rosetta
+# (linux/amd64 on Apple silicon) with "Cannot open: Function not implemented" for files in subdirectories.
+# libzmq >= 4.3.5 is required for gcc 15 (4.3.4 fails the allocator_traits static_assert).
 # setup ZMQ
-ENV ZMQ_VERSION 4.3.4
-RUN wget -O zmq.tgz https://github.com/zeromq/libzmq/releases/download/v${ZMQ_VERSION}/zeromq-${ZMQ_VERSION}.tar.gz \
+ENV ZMQ_VERSION 4.3.5
+RUN wget -qO zmq.tgz https://github.com/zeromq/libzmq/releases/download/v${ZMQ_VERSION}/zeromq-${ZMQ_VERSION}.tar.gz \
   && mkdir -p /tmp/zmq \
-  && tar -C /tmp/zmq -xvzf zmq.tgz \
+  && bsdtar -C /tmp/zmq -xzf zmq.tgz \
   && rm zmq.tgz \
   && cd /tmp/zmq/zeromq-${ZMQ_VERSION} \
   && ./configure --prefix=/usr/local --enable-drafts \
-  && make -j$(nproc) \
+  && make -j"$(nproc)" \
   && make install
 
 # setup Helics (needed for pybennu)
 ENV HELICS_VERSION 3.6.1
-RUN wget -O helics.tgz https://github.com/GMLC-TDC/HELICS/releases/download/v${HELICS_VERSION}/Helics-v${HELICS_VERSION}-source.tar.gz \
+RUN wget -qO helics.tgz https://github.com/GMLC-TDC/HELICS/releases/download/v${HELICS_VERSION}/Helics-v${HELICS_VERSION}-source.tar.gz \
   && mkdir -p /tmp/helics \
-  && tar -C /tmp/helics -xzf helics.tgz \
+  && bsdtar -C /tmp/helics -xzf helics.tgz \
   && rm helics.tgz \
   && mkdir -p /tmp/helics/build && cd /tmp/helics/build \
   && cmake -D HELICS_USE_SYSTEM_ZEROMQ_ONLY=ON .. \
-  && make -j$(nproc) install
+  && make -j"$(nproc)" install
 
 
 # RUN wget -O pyhelics.tgz https://github.com/GMLC-TDC/pyhelics/releases/download/v${HELICS_VERSION}/helics-${HELICS_VERSION}.tar.gz \
@@ -53,16 +67,16 @@ RUN wget -O helics.tgz https://github.com/GMLC-TDC/HELICS/releases/download/v${H
 #WORKDIR /tmp/bennu/vendor/helics-helper
 #RUN python3 -m pip install .
 
-# DEVIATION 3: the pyzmq wheel bundles a libzmq without the draft API (RADIO/DISH), which pybennu Subscriber/Publisher need. Build pyzmq against the draft libzmq above;
-# it links /usr/local/lib/libzmq.so.5 (the image's ld.so.conf has /usr/local/lib).
-RUN ZMQ_PREFIX=/usr/local ZMQ_DRAFT_API=1 pip install --no-cache-dir --no-binary pyzmq pyzmq==27.2.0
-
 # install Python bennu package
-ADD src/pybennu /tmp/bennu/src/pybennu
+COPY src/pybennu /tmp/bennu/src/pybennu
 WORKDIR /tmp/bennu/src/pybennu
+# CMAKE_POLICY_VERSION_MINIMUM: the HELICS 3.6.1 sdist that pyhelics builds bundles a libzmq subproject whose
+# cmake_minimum_required is < 3.5, which CMake 4 (Ubuntu 26.04) rejects; the variable is ignored by older CMake.
+# ZMQ_PREFIX/ZMQ_DRAFT_API: build pyzmq against the draft-enabled libzmq above (RADIO/DISH need it); the python3 check fails the build if pyzmq lacks draft support.
 # DEVIATION: dss-python (opendssdirect.py) has no aarch64 wheel; only the OpenDSS power solver needs it, not the waterway range.
 RUN sed -i '/opendssdirect/d' pyproject.toml \
-  && pipx run uv pip install --no-cache --system-certs --system .
+  && ZMQ_PREFIX=/usr/local ZMQ_DRAFT_API=1 CMAKE_POLICY_VERSION_MINIMUM=3.5 pipx run uv pip install --no-cache --system-certs --system . \
+  && python3 -c "import sys, zmq; sys.exit(0 if zmq.DRAFT_API else 1)"
 
 
 # ** create final image **
@@ -80,7 +94,7 @@ RUN apt-get update \
     libboost-thread-dev libboost-serialization-dev \
     libboost-date-time-dev libboost-program-options-dev \
     libboost-iostreams-dev libsodium23 libfreetype6 \
-    liblapack3 libzmq5-dev \
+    liblapack3 libzmq3-dev \
     # fpm
     libffi-dev ruby-dev ruby-ffi \
     # python
@@ -88,16 +102,9 @@ RUN apt-get update \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/*
 
-# setup Go
-#ENV GOLANG_VERSION 1.16.5
-#RUN wget -O go.tgz https://golang.org/dl/go${GOLANG_VERSION}.linux-amd64.tar.gz \
-#  && tar -C /usr/local -xzf go.tgz && rm go.tgz
-#ENV GOPATH /go
-#ENV PATH $GOPATH/bin:/usr/local/go/bin:$PATH
-
 # copy over custom-built libraries
 COPY --from=pybuilder /usr/local /usr/local
-ENV LD_LIBRARY_PATH /usr/local/lib:/usr/local/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH}
+ENV LD_LIBRARY_PATH /usr/local/lib:/usr/local/lib/x86_64-linux-gnu:/usr/local/lib/aarch64-linux-gnu:${LD_LIBRARY_PATH}
 
 # Gem install failures: https://github.com/jordansissel/fpm/issues/2048
 # For now, manually install dotenv 2.8.1
@@ -106,29 +113,23 @@ RUN rm -f /usr/local/bin/dotenv \
   && gem install dotenv -v 2.8.1 \
   && gem install fpm -v 1.15.1
 
-RUN python3 -m pip install --no-cache-dir --upgrade aptly-ctl pip setuptools twine wheel
+# --ignore-installed: pip cannot uninstall the apt-owned pip/setuptools/wheel (no RECORD file; "uninstall-no-record-file"
+# on 24.04+), so install the newer copies into /usr/local, which precedes /usr/lib/python3/dist-packages on sys.path.
+# PIP_BREAK_SYSTEM_PACKAGES (PEP 668, 24.04+) is set on this command only so it does not leak into the shipped image.
+RUN PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install --no-cache-dir --upgrade --ignore-installed pip setuptools twine wheel
 
 # copy over bennu source code
-ADD cmake          /tmp/bennu/cmake
-ADD CMakeLists.txt /tmp/bennu/CMakeLists.txt
-ADD src/bennu      /tmp/bennu/src/bennu
-ADD src/deps       /tmp/bennu/src/deps
-#ADD src/gobennu    /tmp/bennu/src/gobennu
-ADD test           /tmp/bennu/test
-# DEVIATION 2: src/deps/zmq/lib/libzmq.a is a vendored x86-64 archive; swap in the arm64 static libzmq (4.3.4, drafts) built in the pybuilder stage.
-RUN cp /usr/local/lib/libzmq.a /tmp/bennu/src/deps/zmq/lib/libzmq.a
+COPY cmake          /tmp/bennu/cmake
+COPY CMakeLists.txt /tmp/bennu/CMakeLists.txt
+COPY src/bennu      /tmp/bennu/src/bennu
+COPY src/deps       /tmp/bennu/src/deps
+COPY test           /tmp/bennu/test
 
-#set necessary vars
-#ENV GOPROXY "http://proxy.golang.org"
-#ENV  GONOSUMDB "proxy.golang.org/*,github.com,github.com/*,gopkg.in,gopkg.in/*,golang.org/*,golang.org"
-#ENV  GOPRIVACY "proxy.golang.org/*,github.com,github.com/*,gopkg.in,gopkg.in/*,golang.org/*,golang.org"
-#ENV  GOINSECURE "proxy.golang.org/*,github.com,github.com/*,gopkg.in,gopkg.in/*,golang.org/*,golang.org"
-
-# install C++ and Golang bennu package
+# install C++ bennu package
 WORKDIR /tmp/bennu/build
-RUN cmake -D BUILD_GOBENNU=OFF ../ \
-  && make -j$(nproc) install \
+RUN cmake ../ \
+  && make -j"$(nproc)" install \
   && rm -rf /tmp/*
 
 WORKDIR /root
-CMD /bin/bash
+CMD ["/bin/bash"]
