@@ -14,8 +14,12 @@ all: up
 .DELETE_ON_ERROR:
 phenix-arm64.Dockerfile: $(PHENIX_SRC)/docker/Dockerfile phenix-arm64.sed
 	sed -f phenix-arm64.sed $< > $@
-	grep -q 'minimega:arm64' $@ && grep -q Linux_arm64 $@ && grep -qF 'filebeat-$${FILEBEAT_VERSION}-arm64' $@ \
-	  && grep -q 810c39f4691feb75 $@ && grep -q ac30514a352d1649 $@ && ! grep -qE 'x86_64|amd64' $@
+	# Upstream since 2026-12 picks glow and filebeat by TARGETARCH itself: then only the minimega stage needs the patch.
+	# An older Dockerfile (a pinned PR) still needs every substitution, so the old check stays as the other branch.
+	grep -q 'FROM minimega:arm64 AS minimega' $@ && ! grep -q 'platform=linux/amd64' $@ \
+	  && { grep -q 'arm64) glow_arch=arm64' $@ && grep -q 'arm64) filebeat_sha512=' $@ \
+	    || { grep -q Linux_arm64 $@ && grep -qF 'filebeat-$${FILEBEAT_VERSION}-arm64' $@ \
+	      && grep -q 810c39f4691feb75 $@ && grep -q ac30514a352d1649 $@ && ! grep -qE 'x86_64|amd64' $@; }; }
 
 minimega-ctx:
 	mkdir -p $(MM_CTX) && rsync -a --delete --exclude 'fsmonitor--daemon*' $(MM_SRC)/ $(MM_CTX)/

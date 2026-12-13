@@ -1,4 +1,4 @@
-# check=skip=SecretsUsedInArgOrEnv
+# check=skip=SecretsUsedInArgOrEnv,FromPlatformFlagConstDisallowed
 
 # Builds the phenix image with Docker or Podman. Base images are fully
 # qualified so Podman doesn't need short-name resolution.
@@ -11,7 +11,11 @@
 # Update GitHub workflow config to change the minimum version of minimega
 # required for use with phenix. This build stage is needed for making sure the
 # latest version of the minimega Python module is installed.
+#
+# The minimega image is published for linux/amd64 only. This stage only gives
+# its pure-Python library to a COPY, so the pin needs no emulation on arm64.
 ARG  MM_MIN_REV=latest
+# hadolint ignore=DL3029
 FROM minimega:arm64 AS minimega
 
 
@@ -140,9 +144,10 @@ ARG PHENIX_TAG
 ARG PHENIX_REPO
 
 # Build phenix binary (skip the UI and API reference builds, since jsbuilder
-# already produced both and this image has no Node.js)
+# already produced both and this image has no Node.js). make builds for the
+# host, so GOOS=linux only states it; GOARCH stays the platform of this stage.
 RUN --mount=type=bind,source=.git,target=/phenix/.git \
-  COMMIT=${PHENIX_COMMIT} TAG=${PHENIX_TAG} REPO=${PHENIX_REPO} make bin/phenix SKIP_UI=1 SKIP_API_DOCS=1
+  COMMIT=${PHENIX_COMMIT} TAG=${PHENIX_TAG} REPO=${PHENIX_REPO} make bin/phenix SKIP_UI=1 SKIP_API_DOCS=1 GOOS=linux
 RUN --mount=type=bind,source=.git,target=/phenix/.git \
   COMMIT=${PHENIX_COMMIT} make -C src/go phenix-tunneler
 
@@ -185,22 +190,38 @@ ARG INSTALL_CERTS=
 COPY docker/install-certs.sh /tmp/install-certs.sh
 RUN /tmp/install-certs.sh
 
+# The downloads below map TARGETARCH (amd64 or arm64), which BuildKit and
+# Podman set, to the name each project uses, and stop on any other value.
+ARG TARGETARCH
+
 # used by scorch
 ARG GLOW_VERSION=3.0.0
-ARG GLOW_SHA256=810c39f4691feb75e675a5f5f54b9fa091354e7599d9cf9c9fc9b97e47a99759
-RUN wget --progress=dot:giga -O glow.tgz \
-  "https://github.com/charmbracelet/glow/releases/download/v${GLOW_VERSION}/glow_${GLOW_VERSION}_Linux_arm64.tar.gz" \
-  && echo "${GLOW_SHA256}  glow.tgz" | sha256sum -c - \
-  && tar -xzf glow.tgz --strip-components=1 "glow_${GLOW_VERSION}_Linux_arm64/glow" \
+ARG GLOW_SHA256_AMD64=810c39f4691feb75e675a5f5f54b9fa091354e7599d9cf9c9fc9b97e47a99759
+ARG GLOW_SHA256_ARM64=810c39f4691feb75e675a5f5f54b9fa091354e7599d9cf9c9fc9b97e47a99759
+RUN case "${TARGETARCH}" in \
+    amd64) glow_arch=x86_64 glow_sha256="${GLOW_SHA256_AMD64}" ;; \
+    arm64) glow_arch=arm64 glow_sha256="${GLOW_SHA256_ARM64}" ;; \
+    *) echo "unsupported TARGETARCH for glow: '${TARGETARCH}'" >&2; exit 1 ;; \
+  esac \
+  && wget --progress=dot:giga -O glow.tgz \
+  "https://github.com/charmbracelet/glow/releases/download/v${GLOW_VERSION}/glow_${GLOW_VERSION}_Linux_${glow_arch}.tar.gz" \
+  && echo "${glow_sha256}  glow.tgz" | sha256sum -c - \
+  && tar -xzf glow.tgz --strip-components=1 "glow_${GLOW_VERSION}_Linux_${glow_arch}/glow" \
   && mv glow /usr/local/bin/glow \
   && rm glow.tgz
 
 # used by scorch
 ARG FILEBEAT_VERSION=7.17.29
-ARG FILEBEAT_SHA512=ac30514a352d1649b62c31df1d44ed11cdaf3ec5e47b612971216a3a9fcc3fd494f49f07a5152d6723475006bcb488f23c5054dfe225d294e6ecab73b358e730
-RUN wget --progress=dot:giga -O filebeat.deb \
-  "https://artifacts.elastic.co/downloads/beats/filebeat/filebeat-${FILEBEAT_VERSION}-arm64.deb" \
-  && echo "${FILEBEAT_SHA512}  filebeat.deb" | sha512sum -c - \
+ARG FILEBEAT_SHA512_AMD64=ac30514a352d1649b62c31df1d44ed11cdaf3ec5e47b612971216a3a9fcc3fd494f49f07a5152d6723475006bcb488f23c5054dfe225d294e6ecab73b358e730
+ARG FILEBEAT_SHA512_ARM64=ac30514a352d1649b62c31df1d44ed11cdaf3ec5e47b612971216a3a9fcc3fd494f49f07a5152d6723475006bcb488f23c5054dfe225d294e6ecab73b358e730
+RUN case "${TARGETARCH}" in \
+    amd64) filebeat_sha512="${FILEBEAT_SHA512_AMD64}" ;; \
+    arm64) filebeat_sha512="${FILEBEAT_SHA512_ARM64}" ;; \
+    *) echo "unsupported TARGETARCH for filebeat: '${TARGETARCH}'" >&2; exit 1 ;; \
+  esac \
+  && wget --progress=dot:giga -O filebeat.deb \
+  "https://artifacts.elastic.co/downloads/beats/filebeat/filebeat-${FILEBEAT_VERSION}-${TARGETARCH}.deb" \
+  && echo "${filebeat_sha512}  filebeat.deb" | sha512sum -c - \
   && dpkg -i filebeat.deb \
   && rm filebeat.deb
 
@@ -209,7 +230,7 @@ RUN wget --progress=dot:giga https://archive.kali.org/archive-keyring.gpg -O /us
 
 # vmdb2 runs as root during image builds, so it is pinned to a reviewed commit
 # that an upstream force-push cannot change. Override VMDB2_REF to try another.
-ARG VMDB2_REF=255da2eb0767bf82e7736be869ea315b4619e6c6
+ARG VMDB2_REF=1826b99a36b1c0201c0eedefb1974f3f5abb5ea4
 RUN git clone https://gitlab.com/glattercj/vmdb2 /opt/vmdb2 \
   && git -C /opt/vmdb2 checkout --quiet --detach "${VMDB2_REF}" \
   && ln -s /opt/vmdb2/vmdb2 /usr/bin/vmdb2
