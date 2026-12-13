@@ -1,0 +1,9 @@
+# FUXA (socket device-values set, the HMI button path) writes tag t14 = rtu-2.uppergate.open = 1 -> opc ferrofire -> DNP3 analog output 3 -> RTU ferrofire field device -> provider.
+# Below: provider tag uppergate.open on rtu-2 sampled in a tight loop; "count time value" runs. The 1 s run of 1 is the write; the RTU logic (cycle 1000 ms) sets it back to 0.
+# A second run of 1 later is the lock logic opening the gate for the boat transit.
+lima-phenix: 35/2858745f-5916-4809-b38c-8c2a77daddca/stdout:
+     49 3135.336 uppergate.open=0
+     10 3140.446 uppergate.open=1
+     29 3141.491 uppergate.open=0
+      9 3144.494 uppergate.open=1
+    152 3145.430 uppergate.open=0

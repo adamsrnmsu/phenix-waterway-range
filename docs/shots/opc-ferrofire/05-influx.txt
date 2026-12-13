@@ -1,0 +1,62 @@
+lima-phenix: 51/f26bf268-3a62-4ef0-9605-0787dc3d766d/stdout:
+== telegraf -> InfluxDB bucket waterway: points in the last 5 min (all rtus, 18 nodes at 5 s)
+Result: _result
+Table: keys: [_start, _stop]
+                   _start:time                      _stop:time                  _value:int
+------------------------------  ------------------------------  --------------------------
+2026-12-12T19:17:35.951238168Z  2026-12-12T19:22:35.951238168Z                        1920
+== distinct OPC node ids written
+Result: _result
+Table: keys: []
+                _value:int
+--------------------------
+                        18
+== rtu-1.lock.height points per minute, last 10 min (gap = outage 19:19:52 to 19:20:50)
+Result: _result
+Table: keys: []
+                    _time:time                  _value:int
+------------------------------  --------------------------
+2026-12-12T19:13:00.000000000Z                           4
+2026-12-12T19:14:00.000000000Z                          12
+2026-12-12T19:15:00.000000000Z                          12
+2026-12-12T19:16:00.000000000Z                          12
+2026-12-12T19:17:00.000000000Z                          12
+2026-12-12T19:18:00.000000000Z                          12
+2026-12-12T19:19:00.000000000Z                          12
+2026-12-12T19:20:00.000000000Z                          11
+2026-12-12T19:21:00.000000000Z                           1
+2026-12-12T19:22:00.000000000Z                          12
+2026-12-12T19:22:35.975807251Z                           8
+== rtu-2.lock.height points per minute (no gap)
+Result: _result
+Table: keys: []
+                    _time:time                  _value:int
+------------------------------  --------------------------
+2026-12-12T19:13:00.000000000Z                           4
+2026-12-12T19:14:00.000000000Z                          12
+2026-12-12T19:15:00.000000000Z                          12
+2026-12-12T19:16:00.000000000Z                          12
+2026-12-12T19:17:00.000000000Z                          12
+2026-12-12T19:18:00.000000000Z                          12
+2026-12-12T19:19:00.000000000Z                          12
+2026-12-12T19:20:00.000000000Z                          12
+2026-12-12T19:21:00.000000000Z                          12
+2026-12-12T19:22:00.000000000Z                          12
+2026-12-12T19:22:35.983419585Z                           8
+== rtu-1.lock.height raw points around the outage (no point 19:19:55 to 19:20:50; Bad nodes are dropped by Telegraf)
+               Quality  2026-12-12T19:19:40.000000000Z  The operation succeeded. StatusGood (0x0)
+               Quality  2026-12-12T19:19:45.000000000Z  The operation succeeded. StatusGood (0x0)
+               Quality  2026-12-12T19:19:50.000000000Z  The operation succeeded. StatusGood (0x0)
+               Quality  2026-12-12T19:20:55.000000000Z  The operation succeeded. StatusGood (0x0)
+               Quality  2026-12-12T19:21:00.000000000Z  The operation succeeded. StatusGood (0x0)
+               Quality  2026-12-12T19:21:05.000000000Z  The operation succeeded. StatusGood (0x0)
+               Quality  2026-12-12T19:21:10.000000000Z  The operation succeeded. StatusGood (0x0)
+               Quality  2026-12-12T19:21:15.000000000Z  The operation succeeded. StatusGood (0x0)
+           lock.height  2026-12-12T19:19:40.000000000Z                            15
+           lock.height  2026-12-12T19:19:45.000000000Z                            15
+           lock.height  2026-12-12T19:19:50.000000000Z                        12.725
+           lock.height  2026-12-12T19:20:55.000000000Z                             5
+           lock.height  2026-12-12T19:21:00.000000000Z                             5
+           lock.height  2026-12-12T19:21:05.000000000Z                             5
+           lock.height  2026-12-12T19:21:10.000000000Z                             5
+           lock.height  2026-12-12T19:21:15.000000000Z                             5

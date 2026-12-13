@@ -1,0 +1,16 @@
+12:19:52 FUXA {'t3': 12.725, 't11': 12.35}
+lima-phenix: 37/84ef3b28-cf9c-4bc2-9c35-941fc4a36419/stdout:
+started
+38/d2510840-8093-4dff-b3f7-a49a8b9c8ca9/stdout:
+19:19:52 kill field device pid 423
+553
+12:19:54 FUXA {'t3': 12.2, 't11': 11.35}
+12:19:58 FUXA {'t3': 12.2, 't11': 8.85}
+12:20:02 FUXA {'t3': 12.2, 't11': 6.85}
+12:20:07 FUXA {'t3': 12.2, 't11': 5.325}
+12:20:11 FUXA {'t3': 12.2, 't11': 5}
+12:20:45 FUXA {'t3': 12.2, 't11': 5}
+12:20:48 FUXA {'t3': 12.2, 't11': 5}
+12:20:51 FUXA {'t3': 12.2, 't11': 5}
+12:20:55 FUXA {'t3': 12.2, 't11': 5}
+12:21:25 FUXA {'t3': 7.55, 't11': 7.25}   (rtu-1.lock.height moving again after the field device restart; FUXA not restarted)

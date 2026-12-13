@@ -3,7 +3,7 @@
 tag_ids maps "<rtu>.<point>" -> FUXA tag id ("t7"). Elements whose tag is absent are skipped, so a partial register map
 still renders. Only FUXA's own item types are used: svg-ext-gauge_progress (water fill), svg-ext-shapes with actions
 move / show / hide / blink + colour ranges, svg-ext-value (table). FUXA's `move` action is discrete (value in range ->
-animate to absolute toX,toY), so continuous quantities are stepped (boat x every 5 m, boat y every 1.0 level unit).
+animate to absolute toX,toY), so continuous quantities are stepped (boat x every 5 m, boat y every 0.05 level unit).
 """
 
 import html
@@ -19,13 +19,17 @@ X0, PXM = (
 YB, PXL = 470, 12  # water bottom pixel / pixels per level unit (level 20 -> y 230)
 TOP = YB - int(PXL * 20)  # 230
 BW = 64  # boat width
-LOC_STEP, LVL_STEP = 5, 0.5
+LOC_STEP, LVL_STEP = 5, 0.05  # boat y: 0.05 m = 0.6 px, so the keel sits on the water, never under it
 EPS = 5e-4  # window gap: the boat held at a closed gate sits at G1 (lower side) or G1 + 1e-3 (chamber side)
 # left-edge x limits of the boat in each body, so it never overlaps a gate leaf (lower gate x 316, upper gate x 574)
 X_LIMITS = {"lower": (None, 316 - BW), "chamber": (326, 574 - BW), "upper": (584, None)}
 # ms; move animation duration. FUXA runs SVG.adopt(el).animate(duration).move() on every value update and svg.js
 # queues animations, so a duration at or above the 1 s OPC poll builds a backlog and the boat lags the water (ww-8ve).
 DUR = 600
+# ms; boat y. The water fill jumps at once on each update; an animated boat y lags it and the deck goes under (z9mh.27).
+# FUXA uses `duration || 500`, so 0 would mean 500.
+DUR_Y = 1
+HULL = 34  # boat sprite height: the keel is at top + HULL
 BIG = 1e6
 
 # (title, level tag, x, width) of the three water bodies
@@ -298,12 +302,13 @@ class View:
             "<rect x='24' y='8' width='6' height='6' fill='#4a90d9'/><rect x='34' y='8' width='6' height='6' fill='#4a90d9'/>"
             "<rect x='44' y='0' width='3' height='18' fill='#222'/>"
         )
-        # y: top of boat = water top - 22 ; x: centre on location
+        # y: keel on the water surface. Level step k covers ((k-1)*step, k*step] and draws the boat at k*step, the top of the
+        # step, so the keel is never below the water (a boat with water over its keel line sinks) and at most 0.6 px above it.
         ylev = []
-        n = int(LVL_MAX / LVL_STEP)
+        n = round(LVL_MAX / LVL_STEP)
         for k in range(n + 1):
-            lo = -BIG if k == 0 else k * LVL_STEP - LVL_STEP / 2
-            hi = BIG if k == n else k * LVL_STEP + LVL_STEP / 2 - 1e-4
+            lo = -BIG if k == 0 else (k - 1) * LVL_STEP + 1e-6
+            hi = BIG if k == n else k * LVL_STEP + 1e-7
             ylev.append(
                 self.act(
                     level_var,
@@ -311,8 +316,8 @@ class View:
                     lo,
                     hi,
                     toX=0,
-                    toY=YB - PXL * k * LVL_STEP - 22,
-                    duration=DUR,
+                    toY=round(YB - PXL * k * LVL_STEP - HULL, 3),
+                    duration=DUR_Y,
                 )
             )
         xloc = []
@@ -351,8 +356,8 @@ class View:
         )
         # FUXA's move() on a <g> rewrites its children's coordinates from the bbox, so two groups moving in x and y fight each
         # other. Nested <svg> viewports move by plain x/y attributes: outer.x follows location, inner.y follows the level.
-        y0 = YB - round(PXL * DEFAULT_LEVEL[name]) - 22  # until the first level update
-        inner = f"<svg id='BOATY_{name}' type='svg-ext-shapes' x='0' y='{y0}' width='{BW}' height='34' overflow='visible'>{hull}</svg>"
+        y0 = YB - round(PXL * DEFAULT_LEVEL[name]) - HULL  # until the first level update
+        inner = f"<svg id='BOATY_{name}' type='svg-ext-shapes' x='0' y='{y0}' width='{BW}' height='{HULL}' overflow='visible'>{hull}</svg>"
         self.items[f"BOATY_{name}"] = {
             "id": f"BOATY_{name}",
             "type": "svg-ext-shapes",

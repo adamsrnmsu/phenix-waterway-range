@@ -1,0 +1,49 @@
+lima-phenix: 53/84ef3b28-cf9c-4bc2-9c35-941fc4a36419/stdout:
+== systemctl
+active
+ExecStart={ path=/usr/local/bin/ferrofire ; argv[]=/usr/local/bin/ferrofire opc --config /etc/sceptre/opc_gateway.json ; ignore_errors=no ; 
+NRestarts=0
+ActiveEnterTimestamp=Sat 2026-12-12 19:08:10 UTC
+== pid exe
+/usr/local/bin/ferrofire
+LISTEN 0      128          0.0.0.0:4840      0.0.0.0:*          
+== ferrofire opc ls
+ns=2;s=rtu-1.boat.direction	1	Good
+ns=2;s=rtu-1.boat.location	73.75	Good
+ns=2;s=rtu-1.lock.height	5	Good
+ns=2;s=rtu-1.locksensor.active	0	Good
+ns=2;s=rtu-1.locksensor.direction	0	Good
+ns=2;s=rtu-1.lowergate.open	1	Good
+ns=2;s=rtu-1.lowersensor.active	1	Good
+ns=2;s=rtu-1.lowersensor.direction	1	Good
+ns=2;s=rtu-1.lowervalve.open	0	Good
+ns=2;s=rtu-1.lowerwater.height	5	Good
+ns=2;s=rtu-2.lock.height	5	Good
+ns=2;s=rtu-2.locksensor.active	0	Good
+ns=2;s=rtu-2.locksensor.direction	0	Good
+ns=2;s=rtu-2.uppergate.open	0	Good
+ns=2;s=rtu-2.uppersensor.active	0	Good
+ns=2;s=rtu-2.uppersensor.direction	0	Good
+ns=2;s=rtu-2.uppervalve.open	0	Good
+ns=2;s=rtu-2.upperwater.height	15	Good
+== ferrofire opc read
+ns=2;s=rtu-1.lock.height	5	Good
+ns=2;s=rtu-2.upperwater.height	15	Good
+== journal priority warning or worse (since boot)
+-- No entries --
+== journal all, level counts
+    376 Info:
+      1 Started
+      2 Warn:
+== journal tail
+Dec 12 19:23:15 opc ferrofire[293]: Info: Closed session with ID ns=1;i=60
+Dec 12 19:23:15 opc ferrofire[293]: Info: Connection 118 terminated
+Dec 12 19:23:15 opc ferrofire[293]: Info: Accept new connection from 10.1.2.50:46378 (119)
+Dec 12 19:23:15 opc ferrofire[293]: Info: Connection 119 terminated
+Dec 12 19:23:15 opc ferrofire[293]: Info: Accept new connection from 10.1.2.50:46392 (120)
+Dec 12 19:23:15 opc ferrofire[293]: Info: Created new session with ID ns=1;i=61
+Dec 12 19:23:15 opc ferrofire[293]: Info: Closed session with ID ns=1;i=61
+Dec 12 19:23:15 opc ferrofire[293]: Info: Connection 120 terminated
+lima-phenix: 54/84ef3b28-cf9c-4bc2-9c35-941fc4a36419/stdout:
+Warn: Server is missing its application instance certificate and/or its private key. Encrypted endpoints will not function correctly.
+Warn: dnp3-client: connection 1 (tcp://10.1.1.101:20000): connection lost

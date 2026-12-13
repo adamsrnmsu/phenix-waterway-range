@@ -107,7 +107,7 @@ Info: dnp3-server: starting
 Info: modbus-server: starting
 tcp 10.1.1.101:502 LISTEN / tcp 10.1.1.101:20000 LISTEN / :::22, :::23 LISTEN
 ```
-OPC gateway (polls the RTUs over DNP3), `uaread` on opc:
+OPC gateway (polls the RTUs over DNP3), `ferrofire opc read` on opc:
 ```
 15:41:08  rtu-1.lock.height 11.25   rtu-1.boat.location 165.5   rtu-1.lowergate.open 0.0  rtu-2.upperwater.height 15.0
 15:41:12  rtu-1.lock.height 13.275  rtu-1.boat.location 185.75

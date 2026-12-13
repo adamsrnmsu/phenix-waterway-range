@@ -8,6 +8,7 @@
 .build/
 images/overlays/bennu-arm64/
 images/overlays/ferrofire/
+images/overlays/opc-arm64/usr/
 
 # Build outputs and runtime state (never commit)
 docker/tmp/
@@ -27,3 +28,6 @@ topologies/*/injects/ferrofire
 
 # shirudo run captures (kept on the phenix VM under /var/lib/shirudo-range/pcap)
 docs/shirudo/raw/**/*.pcap
+
+demo/opc-local/run/
+demo/opc-local/out/

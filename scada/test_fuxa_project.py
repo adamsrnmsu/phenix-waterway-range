@@ -51,7 +51,7 @@ def hit(acts, var, val, kind):
 
 loc_id = ids["rtu-1.boat.location"]
 for loc in (0, 99.9, 100, 100.001, 102.998, 114, 150, 199.9, 200, 200.001, 250, 300):
-    for lev in ((4.99, 5.447, 15), (5, 10.3, 15), (5, 14.9, 15), (5.2, 7.7, 14.6)):
+    for lev in ((4.99, 5.447, 15), (5, 10.3, 15), (5, 14.9, 15), (5.2, 7.7, 14.6), (5, 5.025, 15), (5, 14.975, 15), (5, 11.15, 15), (5, 10.32, 15)):
         levels, shown = dict(zip(LV, lev)), []
         for n in LV:
             acts = items[f"BOATX_{n}"]["property"]["actions"]
@@ -66,7 +66,8 @@ for loc in (0, 99.9, 100, 100.001, 102.998, 114, 150, 199.9, 200, 200.001, 250, 
         assert len(shown) == 1, (loc, shown)
         n, x, bottom = shown[0]
         surface = lock_view.YB - lock_view.PXL * levels[n]
-        assert surface <= bottom <= surface + lock_view.PXL * lock_view.LVL_STEP + 12, (loc, n, bottom, surface)
+        # the keel on the water: never below the surface (y grows down), at most one level step above it
+        assert surface - lock_view.PXL * lock_view.LVL_STEP - 1e-9 <= bottom <= surface + 1e-9, (loc, n, bottom, surface)
         assert all(x + lock_view.BW <= g0 or x >= g1 for g0, g1 in ((316, 326), (574, 584))), (loc, n, x)
 # degrade gracefully when the boat tags are absent (older register map): no boat items, view still renders
 p2, _ = render([x for x in POINTS if ".boat." not in x])

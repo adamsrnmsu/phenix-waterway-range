@@ -69,7 +69,7 @@ Recipes live in `images/recipes/*.env` (format: `images/recipes/README.md`); ins
 | --- | --- | --- |
 | `bennu-arm64` | Ubuntu jammy | SCEPTRE bennu (RTU / provider runtime), vendored arm64 build |
 | `minirouter-arm64` | Ubuntu noble | phenix minirouter: OVS, bird, dnsmasq, nftables |
-| `opc-arm64` | noble | Linux OPC UA gateway (Modbus master to RTUs) |
+| `opc-arm64` | noble | Linux OPC UA gateway (`ferrofire opc`, polls the RTUs over Modbus or DNP3) |
 | `scada-arm64` | noble | FUXA SCADA server |
 | `historian-arm64` | noble | InfluxDB 2 + Telegraf (OPC UA input) |
 | `hmi-arm64` | noble + XFCE | FUXA lock HMI in a kiosk browser |
@@ -80,6 +80,8 @@ Recipes live in `images/recipes/*.env` (format: `images/recipes/README.md`); ins
 | `caldera-arm64` | noble + XFCE | MITRE Caldera 5.2.0 with OT plugins |
 | `ignition-arm64` / `ignition-amd64` | noble | Inductive Automation Ignition gateway (trial mode) |
 | `ubuntu-arm64` / `ubuntu-amd64` | noble | plain base images |
+
+The pump-station and mitm topologies use `opc-arm64` and no longer inject their own gateway. Rebuild `opc-arm64` first, so the image holds the `ferrofire opc` binary.
 
 ## Topologies
 
@@ -96,6 +98,7 @@ Recipes live in `images/recipes/*.env` (format: `images/recipes/README.md`); ins
 - MITM: ettercap ARP spoof between router, rtu-1 and the OPC gateway, captured and analyzed (`docs/mitm-evidence.md`, `docs/mitm-capture.pcap`, `scripts/pcap_walkthrough.py`).
 - Malcolm detection: the `ArpSpoof` Zeek script and Suricata ICS rules (`images/malcolm-zeek`, `images/malcolm-suricata`) raise live notices during the attack (`docs/blue-evidence.md`).
 - HMI and tool screenshots: `docs/shots/`.
+- `ferrofire opc` demo with FUXA (runbook, talk track, video): `docs/ferrofire-opc-demo.md`.
 
 | FUXA lock HMI | Malcolm overview |
 | --- | --- |
@@ -170,7 +173,7 @@ then `cp dist/simulinksolver topologies/waterway-arm64/injects/`.
 uv run --with pyyaml python -I topologies/waterway-arm64/gen_topology.py > topologies/waterway-arm64/waterway-topology.yaml
 uv run --with pyyaml python -I topologies/waterway-arm64/gen_scenario.py > topologies/waterway-arm64/waterway-scenario.yaml
 uv run --with pyyaml --with jinja2 python -I scada/gen_configs.py --topology topologies/waterway-arm64/waterway-topology.yaml
-rm -rf ~/phenix/topologies/waterway-arm64 && cp -R topologies/waterway-arm64 ~/phenix/topologies/   # ~/phenix = /phenix/topologies in the VM
+mkdir -p ~/phenix/topologies && cp -R topologies/waterway-arm64 ~/phenix/topologies/   # ~/phenix = /phenix/topologies in the VM; no rm -rf: the untracked injects/simulinksolver lives there too
 
 px config create /phenix/topologies/waterway-arm64/waterway-topology.yaml
 px config create /phenix/topologies/waterway-arm64/waterway-scenario.yaml
@@ -182,8 +185,9 @@ scripts/exp-down.sh -k waterway   # stop, keep the experiment, verify minimega i
 Boot takes ~2 min; `mm namespace waterway cc clients` should list 9 arm64 clients.
 
 **DNP3 variant** (ferrofire field device on rtu-1/rtu-2 serving Modbus 502 + DNP3 20000; the OPC gateway polls over DNP3):
-`cd ~/git/ferrofire && make linux && cp dist/ferrofire <repo>/topologies/waterway-arm64/injects/`, rebuild `images/build.sh opc-arm64`
-(gateway with dnp3py), then run the generators above with `--dnp3` added to `gen_topology.py`, `gen_scenario.py` and
+`cd ~/git/ferrofire && make linux && cp dist/ferrofire <repo>/topologies/waterway-arm64/injects/`. The OPC gateway
+image needs the same binary: `install -m 0755 dist/ferrofire <repo>/images/overlays/opc-arm64/usr/local/bin/ferrofire`
+(make the directory first), then rebuild `images/build.sh opc-arm64`. Then run the generators above with `--dnp3` added to `gen_topology.py`, `gen_scenario.py` and
 `gen_configs.py` (`gen_configs.py --from-dry-run <phenix-app-sceptre> --scenario ... --topology ...` first refreshes
 `reg_addrs.json` and `reg_addrs_dnp3.json`). `injects/ferrofire-fd-shim.sh` is injected as `bennu-field-deviced` so
 `bennu-watcherd` starts ferrofire (log `/var/log/ferrofire-field-device.log`). Without the flags the output is unchanged.
@@ -193,7 +197,7 @@ GUI nodes need `-device virtio-gpu-pci` (already in the topology) for screenshot
 ```bash
 # exec in a guest:  mm namespace waterway cc filter hostname=rtu-1; mm namespace waterway cc exec bash -c '<cmd>'; mm namespace waterway cc responses all
 bennu-probe --e tcp://172.16.1.2:5555 --c read --t lowergate.open     # rtu-1: 0 -> 1 as the boat arrives (poll it)
-uaread -u opc.tcp://10.1.2.50:4840 -n 'ns=2;s=rtu-1.lowergate.open'   # opc: agrees
+ferrofire opc read -u opc.tcp://10.1.2.50:4840 rtu-1.lowergate.open   # opc: agrees
 influx query 'from(bucket:"waterway")|>range(start:-5m)|>filter(fn:(r)=>r._measurement=="waterway")|>count()'   # historian
 mm vm screenshot hmi /tmp/hmi.png                                     # FUXA lock view (screenshots land in the minimega container)
 ```

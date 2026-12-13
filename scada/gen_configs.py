@@ -7,7 +7,7 @@ Single source of truth for addresses. Inputs:
                     Produce it with --from-dry-run (runs the app's own --dry-run, no phenix needed).
   topology yaml   - node hostnames + interface addresses.
 Outputs (default topologies/waterway-arm64/injects/):
-  opc_gateway.json      -> /etc/sceptre/opc_gateway.json      (scada/opcua_gateway.py config)
+  opc_gateway.json      -> /etc/sceptre/opc_gateway.json      (ferrofire opc config)
   fuxa_project.json     -> /etc/sceptre/fuxa_project.json     (scada/fuxa_project.json.j2)
   telegraf.conf         -> /etc/telegraf/telegraf.conf        (scada/telegraf.conf.j2)
   influx-setup.sh       -> /etc/phenix/startup/influx-setup.sh
@@ -44,7 +44,6 @@ VIEWS = {'lock': lock_view, 'pump': pump_view}
 REPO = HERE.parent
 RANGE_DIR = REPO / "topologies" / "waterway-arm64"
 UPSTREAM = pathlib.Path.home() / "git" / "sceptre-phenix-topologies" / "waterway"
-OVERLAY_GW = REPO / "images/overlays/opc-arm64/opt/opcua-gateway/opcua_gateway.py"
 
 # infrastructures.yaml `waterway: range: [0, 1000]`; bennu scales registers to 16 bit over it
 SCALE = [0, 1000]
@@ -212,9 +211,6 @@ def self_test():
     for k in ("org", "bucket", "token"):  # historian setup script and telegraf output agree
         assert f"INFLUX_{k.upper()}={INFLUX['influx_' + k] if k != 'token' else out['token']}" in sh, k
     assert out["bucket"] == "waterway"
-    if OVERLAY_GW.exists():  # image overlay carries a copy of the gateway; keep it in sync
-        assert OVERLAY_GW.read_bytes() == (HERE / "opcua_gateway.py").read_bytes(), \
-            f"stale overlay: cp {HERE / 'opcua_gateway.py'} {OVERLAY_GW}"
     with tempfile.TemporaryDirectory() as td:
         write(td, files)
         assert sorted(p.name for p in pathlib.Path(td).iterdir()) == sorted(

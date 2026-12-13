@@ -35,8 +35,7 @@ nodes = [
        [nic("mgmt", "172.16.1.2", 16, "MGMT", "172.16.1.1")], mem=2048,
        injections=[("model.yaml", "/etc/sceptre/model.yaml")]),
     scada("opc", "OPC UA gateway", "opc-arm64.qc2", 50,
-          injections=[("opc_gateway.json", "/etc/sceptre/opc_gateway.json"),
-                      ("opcua_gateway.py", "/opt/opcua-gateway/opcua_gateway.py")]),   # coil + per-RTU scale (newer than the image)
+          injections=[("opc_gateway.json", "/etc/sceptre/opc_gateway.json")]),
     scada("historian", "InfluxDB + telegraf", "historian-arm64.qc2", 60, mem=2048,
           injections=[("telegraf.conf", "/etc/telegraf/telegraf.conf"), ("influx-setup.sh", "/etc/phenix/startup/influx-setup.sh")]),
     scada("scada-server", "FUXA", "scada-arm64.qc2", 71, mem=2048, injections=[("fuxa_project.json", "/etc/sceptre/fuxa_project.json")]),
