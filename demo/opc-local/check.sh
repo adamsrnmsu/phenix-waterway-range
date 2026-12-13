@@ -1,0 +1,159 @@
+#!/bin/bash
+# Scripted proof against a running ./up.sh (the real waterway model and the real sceptre RTU logic). Exit non-zero on the first failed check.
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+PROJ=$HERE/run/fuxa_project.json
+OUT=$HERE/out/metrics.influx
+FUXA=http://127.0.0.1:1881
+fail() { echo "FAIL: $*" >&2; exit 1; }
+ok() { echo "ok: $*"; }
+opc() { docker exec opc-local-gw ferrofire opc "$@"; }
+tid() { jq -r --arg n "$1" '.devices.d_opc.tags[] | select(.name==$n) | .id' "$PROJ"; }
+# one FUXA value by tag name (REST, the runtime's current value)
+fv() { curl -fs -m 5 -G --data-urlencode "ids=[\"$(tid "$1")\"]" $FUXA/api/getTagValue | jq -r '.[0].value'; }
+# the HMI path: socket device-values cmd set
+fset() { docker exec -e NODE_PATH=/opt/fuxa/node_modules opc-local-fuxa node /demo/fuxa-io.js set "$(tid "$1")" "$2" >/dev/null; }
+rtu() { docker exec opc-local-gw ferrofire probe --server "tcp://$1:1340" read "$2" | sed 's/.*=//'; }
+near() { awk -v a="$1" -v b="$2" 'BEGIN{d=a-b; exit !(d<0.01 && d>-0.01)}'; }
+status() { opc read "$1" | awk -F'\t' '{print $3}'; }
+wait_for() { local n=$1; for _ in $(seq 1 "$n"); do eval "$2" && return 0; sleep 1; done; return 1; }
+
+NODES=$(jq -r '.devices.d_opc.tags[].name' "$PROJ")
+[ "$(echo "$NODES" | wc -l)" -eq 18 ] || fail "project does not hold 18 tags"
+
+# 1. FUXA: 18 numeric tags
+wait_for 60 '[ "$(status rtu-1.lock.height)" = Good ] && [ "$(status rtu-2.lock.height)" = Good ]' || fail "the gateway does not have both RTUs Good"
+wait_for 60 'near "$(fv rtu-1.lowerwater.height)" 5' || fail "FUXA has no live value for rtu-1.lowerwater.height"
+sleep 3  # FUXA needs a moment to take socket writes after its device connects
+ok "FUXA: 18 tags in the project"
+
+# 2. a FUXA write reaches the RTU (DNP3 analog output 3 = var_rtu-1_O3). The real RTU logic sets the gate and valve
+# outputs again every 1000 ms cycle, so a write lives for about 1 s. The check asserts the write ARRIVED, not that it stays.
+o3() { docker exec opc-local-gw ferrofire probe --server tcp://10.1.1.101:1340 read var_rtu-1_O3 | sed 's/.*=//'; }
+c=$(o3 | awk '{printf "%d", $1+0.5}'); w=$((1 - c))
+fset rtu-1.lowergate.open $w &  # in the background: the poll below starts at once
+seen=0; for _ in $(seq 1 60); do near "$(o3)" $w && { seen=1; break; }; sleep 0.05; done  # polls fast: the write lives about 1 s
+[ $seen = 1 ] || fail "RTU var_rtu-1_O3 is not $w after the FUXA write (was $c)"
+ok "FUXA write rtu-1.lowergate.open=$w -> DNP3 analog output -> RTU var_rtu-1_O3 changed $c -> $w"
+wait; sleep 3; echo "info: 3 s later var_rtu-1_O3 = $(o3) (the RTU logic owns the gate and valve outputs; a write is overwritten within about 1 cycle)"
+st=$(opc write rtu-2.uppergate.open 0); echo "$st" | grep -q Good || fail "opc write: $st"
+opc ls | grep -c Good | grep -qx 18 || fail "opc ls: not 18 Good nodes"
+ok "ferrofire opc ls (18 Good), write rtu-2.uppergate.open accepted (Good)"
+
+# 3. the real waterway: pools never change, only the lock level moves (only while a valve is open, toward that pool),
+# the boat moves, and one full transit happens (gates open in turn). Samples OPC and FUXA about every second.
+python3 -I - "$PROJ" $FUXA 300 <<'PY' || fail "waterway physics check failed"
+import json, subprocess, sys, time, urllib.parse, urllib.request
+proj, fuxa, limit = sys.argv[1], sys.argv[2], float(sys.argv[3])
+tags = {t["name"]: t["id"] for t in json.load(open(proj))["devices"]["d_opc"]["tags"].values()}
+names = list(tags)
+LOW, UP, RATE = 5.0, 15.0, 0.5
+def sample():
+    out = subprocess.run(["docker", "exec", "opc-local-gw", "ferrofire", "opc", "read", *names], capture_output=True, text=True, timeout=20).stdout
+    o = {}
+    for line in out.splitlines():
+        nid, v, st = line.split("\t")
+        o[nid.split(";s=", 1)[1]] = (float(v), st)
+    url = fuxa + "/api/getTagValue?" + urllib.parse.urlencode({"ids": json.dumps(list(tags.values()))})
+    byid = {r["id"]: float(r["value"]) for r in json.load(urllib.request.urlopen(url, timeout=5))}
+    return o, {n: byid[i] for n, i in tags.items()}
+zone = lambda x: 0 if x <= 100 else 1 if x <= 200 else 2
+t0 = time.time(); n = 0; prev = None; hist = []; seq = []; lock = []; opened = {}
+while time.time() - t0 < limit:
+    o, f = sample(); n += 1; t = time.time() - t0
+    for src, vals in (("OPC", {k: v[0] for k, v in o.items()}), ("FUXA", f)):
+        for k, v in vals.items():
+            if k.endswith("lowerwater.height") and v != LOW: sys.exit(f"{src} {k} = {v}, not {LOW} (t={t:.0f}s)")
+            if k.endswith("upperwater.height") and v != UP: sys.exit(f"{src} {k} = {v}, not {UP} (t={t:.0f}s)")
+    bad = [k for k, v in o.items() if v[1] != "Good"]
+    if bad: sys.exit(f"nodes not Good: {bad}")
+    h = o["rtu-1.lock.height"][0]; lock.append(h)
+    if not LOW - 0.01 <= h <= UP + 0.01: sys.exit(f"lock.height {h} outside the pools")
+    hist = (hist + [(o["rtu-1.lowervalve.open"][0] == 1, o["rtu-2.uppervalve.open"][0] == 1)])[-3:]
+    if prev is not None and abs(h - prev) > 0.05:
+        allowed = set()
+        if any(a for a, _ in hist): allowed.add(-1)
+        if any(b for _, b in hist): allowed.add(1)
+        d = 1 if h > prev else -1
+        if d not in allowed: sys.exit(f"lock.height moved {prev} -> {h} with valves {hist} (t={t:.0f}s): wrong direction or no valve open")
+    prev = h
+    for g in ("rtu-1.lowergate.open", "rtu-2.uppergate.open"):
+        if o[g][0] == 1: opened.setdefault(g, t)
+    z = zone(o["rtu-1.boat.location"][0])
+    if not seq or seq[-1] != z: seq.append(z)
+    done = any(seq[i:i + 3] in ([0, 1, 2], [2, 1, 0]) for i in range(len(seq))) and len(opened) == 2 and max(lock) - min(lock) >= 9
+    if done: break
+    time.sleep(1)
+else:
+    sys.exit(f"no full transit in {limit:.0f} s: zones {seq}, gates seen open {opened}, lock {min(lock)}..{max(lock)}")
+print(f"ok: pools 5 and 15 in all {n} samples (OPC and FUXA, {t:.0f} s)")
+print(f"ok: lock.height {min(lock)}..{max(lock)}, moved only with a valve open and toward that pool")
+print(f"ok: boat zones {seq}; lower gate first seen open at {opened.get('rtu-1.lowergate.open')}, upper gate at {opened.get('rtu-2.uppergate.open')} (s)")
+PY
+
+# 4. stop rtu-1: its nodes go Bad (last value kept), rtu-2 stays Good; start it: values recover, nothing restarts
+# stop rtu-1 while the lock level moves (a valve is open), so rtu-2 has something to show during the outage
+lockmoving() { local a b; a=$(fv rtu-2.lock.height); sleep 1; b=$(fv rtu-2.lock.height); ! near "$a" "$b" && awk -v h="$b" 'BEGIN{exit !(h>=6.5 && h<=13.5)}'; }
+wait_for 150 lockmoving || fail "the lock level never moved in 150 s"
+start_fuxa=$(docker inspect -f '{{.State.StartedAt}}' opc-local-fuxa); start_gw=$(docker inspect -f '{{.State.StartedAt}}' opc-local-gw)
+docker stop -t 1 opc-local-rtu-1 >/dev/null
+r0=$(for n in $(echo "$NODES" | grep "^rtu-2"); do echo "$n $(fv "$n")"; done)
+bad() { [ "$(status rtu-1.lock.height)" = "BadCommunicationError" ]; }
+wait_for 30 bad || fail "rtu-1 nodes never went BadCommunicationError (now: $(status rtu-1.lock.height))"
+for n in $(echo "$NODES" | grep '^rtu-1'); do [ "$(status "$n")" = BadCommunicationError ] || fail "$n status $(status "$n")"; done
+for n in $(echo "$NODES" | grep '^rtu-2'); do [ "$(status "$n")" = Good ] || fail "$n not Good: $(status "$n")"; done
+last=$(opc read rtu-1.lock.height | cut -f2)
+case "$last" in 0|"") fail "last value of rtu-1.lock.height not kept ($last)";; esac
+snap() { for n in $(echo "$NODES" | grep "^$1"); do echo "$n $(fv "$n")"; done; }
+f1=$(fv rtu-1.lock.height); s1=$(snap rtu-1); r1=$(snap rtu-2); sleep 4; f2=$(fv rtu-1.lock.height); s2=$(snap rtu-1)
+[ "$s1" = "$s2" ] || fail "FUXA rtu-1 values moved while the RTU was down: $s1 -> $s2"
+[ "$(snap rtu-2)" != "$r0" ] || fail "FUXA rtu-2 values stopped moving"
+near "$f2" "$last" || fail "FUXA kept $f2, OPC kept $last"
+near "$(fv rtu-2.upperwater.height)" 15 && near "$(fv rtu-1.lowerwater.height)" 5 || fail "pool heights changed during the outage"
+ok "rtu-1 down: OPC BadCommunicationError, last value $last kept; FUXA frozen at $f2; rtu-2 Good and moving; pools still 5 and 15"
+# telegraf: no rtu-1 points while down (it logs an error per node), rtu-2 keeps flowing
+sleep 7; n1=$(grep -c 'rtu=rtu-1' "$OUT"); n2=$(grep -c 'rtu=rtu-2' "$OUT"); sleep 11
+[ "$(grep -c 'rtu=rtu-1' "$OUT")" = "$n1" ] || fail "telegraf still wrote rtu-1 points while the RTU was down"
+[ "$(grep -c 'rtu=rtu-2' "$OUT")" -gt "$n2" ] || fail "telegraf stopped writing rtu-2"
+docker logs --since 20s opc-local-telegraf 2>&1 | grep -q 'StatusBadCommunicationError' || fail "telegraf did not log StatusBadCommunicationError"
+ok "telegraf: no rtu-1 points during the outage (error logged per node), rtu-2 continues"
+docker start opc-local-rtu-1 >/dev/null
+good() { [ "$(status rtu-1.lock.height)" = "Good" ]; }
+wait_for 30 good || fail "rtu-1 nodes did not recover"
+g1=$(snap rtu-1)
+wait_for 60 '[ "$(snap rtu-1)" != "$g1" ]' || fail "FUXA rtu-1 values do not move after recovery"
+wait_for 20 '[ "$(grep -c rtu=rtu-1 "$OUT")" != "$n1" ]' || fail "telegraf did not resume rtu-1 points"
+[ "$(docker inspect -f '{{.State.StartedAt}}' opc-local-fuxa)" = "$start_fuxa" ] && [ "$(docker inspect -f '{{.State.StartedAt}}' opc-local-gw)" = "$start_gw" ] || fail "FUXA or the gateway restarted"
+ok "rtu-1 up: OPC Good, FUXA moving again, telegraf resumed; FUXA and gateway not restarted"
+
+# 5. a restarted RTU answers 0 with the DNP3 RESTART flag until its first provider update. The gateway must not take that 0
+# as a value (ferrofire-z9mh.20). Hold the RTU in that state: start rtu-1 while the provider is stopped.
+# Its status must stay down until real values come, or the old values show as Good (ferrofire-z9mh.24).
+conns() { docker logs opc-local-gw 2>&1 | grep -c 'connection 1 (.*): connected'; }
+docker stop -t 1 opc-local-rtu-1 opc-local-provider >/dev/null
+c0=$(conns)
+docker start opc-local-rtu-1 >/dev/null
+wait_for 30 '[ "$(conns)" -gt "$c0" ]' || { docker start opc-local-provider >/dev/null; fail "the gateway did not reconnect to rtu-1 while the provider was stopped"; }
+sleep 5  # five 1 s scans, each answered with every point RESTART
+st=$(status rtu-1.lock.height)
+v=$(opc read rtu-1.lowerwater.height | cut -f2)
+docker start opc-local-provider >/dev/null
+[ "$st" != "Good" ] || fail "restarted rtu-1 without provider data: the gateway says Good for old values"
+near "$v" 5 || fail "restarted rtu-1 without provider data: the gateway shows lowerwater.height $v (a power-up 0 taken as a value)"
+wait_for 30 good || fail "rtu-1 not Good after the provider came back"
+wait_for 30 'near "$(fv rtu-1.lowerwater.height)" 5' || fail "FUXA lost the lower pool after the provider came back"
+ok "restarted RTU with no provider data yet: gateway reconnected, kept the last value (lower pool $v) with status $st, Good once real values came"
+
+# 6. telegraf output: every field is a float (line protocol: no integer 'i' suffix, no string value apart from Quality)
+python3 -I - "$OUT" <<'PY' || fail "telegraf output has a non-float field"
+import re, sys
+ids = set(); rows = 0
+for line in open(sys.argv[1]):
+    m = re.search(r'rtu=(\S+) (?:Quality="[^"]*",)?([a-z]+\.[a-z]+)=([^,\s]+)(?:,Quality="[^"]*")? \d+$', line.rstrip())
+    if not m or not re.fullmatch(r'-?\d+(\.\d+)?([eE][-+]?\d+)?', m.group(3)):
+        sys.exit(f"bad line: {line!r}")
+    ids.add(m.group(1) + "." + m.group(2)); rows += 1
+assert len(ids) == 18, f"{len(ids)} distinct fields: {sorted(ids)}"
+print(f"ok: telegraf: {rows} points, 18 distinct float fields")
+PY
+echo "ALL CHECKS PASSED"

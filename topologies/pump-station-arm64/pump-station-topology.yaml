@@ -76,10 +76,6 @@ spec:
       dst: /etc/sceptre/opc_gateway.json
       description: opc_gateway.json
       permissions: '0644'
-    - src: /phenix/topologies/pump-station-arm64/injects/opcua_gateway.py
-      dst: /opt/opcua-gateway/opcua_gateway.py
-      description: opcua_gateway.py
-      permissions: '0644'
   - general:
       hostname: historian
       description: InfluxDB + telegraf

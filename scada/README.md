@@ -8,7 +8,7 @@ waits up to 180 s for :1881 (FUXA spends ~60 s in plugin init), `POST /api/proje
 ## Template variables (`fuxa_project.json.j2`)
 - `opc_endpoint` — `opc.tcp://<opc-ip>:4840`
 - `tags` — list of `{rtu, point}`; produces tag name `<rtu>.<point>`, address `ns=2;s=<rtu>.<point>`
-  (must match the opcua_gateway node ids)
+  (must match the `ferrofire opc` node ids)
 - `view_name` — optional, default `Lock`
 
 Self-check: `python3 -I scada/test_fuxa_project.py` (needs jinja2).
@@ -47,6 +47,6 @@ Redeploy to a running range: `cc send` the file, copy to `/etc/sceptre/fuxa_proj
 ## Data-path configs (Phase 5a/5c/5f)
 `gen_configs.py` renders opc_gateway.json, fuxa_project.json, telegraf.conf, hmi_url, rtus.txt (`<host> <ip>` per line),
 influx-setup.sh into `topologies/waterway-arm64/injects/`. Register map: `reg_addrs.json` from the sceptre app dry run
-(`--from-dry-run <phenix-app-sceptre>`). Self-tests (need asyncua==2.1.0 pymodbus==3.16.2 dnp3py==0.6.0 pyyaml jinja2):
-`python3 -I scada/gen_configs.py --self-test`, `python3 -I scada/opcua_gateway.py --self-test`.
-After editing opcua_gateway.py: `cp scada/opcua_gateway.py images/overlays/opc-arm64/opt/opcua-gateway/`.
+(`--from-dry-run <phenix-app-sceptre>`). Self-tests (need pyyaml jinja2):
+`python3 -I scada/gen_configs.py --self-test`.
+The gateway is `ferrofire opc` (see docs/opc-gateway-spec.md in the ferrofire repo). It has its own tests there.
