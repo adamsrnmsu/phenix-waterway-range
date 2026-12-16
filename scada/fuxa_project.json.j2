@@ -1,6 +1,9 @@
 {#- Variables: opc_endpoint (e.g. opc.tcp://10.1.2.50:4840), view_name (default "Lock"),
-    tags: list of {rtu, point} -> tag name/address "<rtu>.<point>" / "ns=2;s=<rtu>.<point>",
+    tags: list of {rtu, point} -> tag name/address "<rtu>.<point>" / "ns=2;s=<rtu>.<point>" (point "status": the RTU's
+          comms node, 1 ok / 0 lost),
     view: lock_view.build({name: tag id}) -> {items, svg} (scada/lock_view.py) -#}
+{#- Tag type Double, not "number": FUXA 1.3.1 sends a write with no value for "number" until the first Good read
+    (ferrofire-z9mh.29) -#}
 {%- set view_name = view_name | default("Lock") -%}
 {
   "devices": {
@@ -10,7 +13,7 @@
       "property": {"address": "{{ opc_endpoint }}"},
       "tags": {
 {%- for t in tags %}
-        "t{{ loop.index }}": {"id": "t{{ loop.index }}", "name": "{{ t.rtu }}.{{ t.point }}", "type": "number",
+        "t{{ loop.index }}": {"id": "t{{ loop.index }}", "name": "{{ t.rtu }}.{{ t.point }}", "type": "Double",
           "address": "ns=2;s={{ t.rtu }}.{{ t.point }}", "daq": {"enabled": false, "interval": 60, "restored": false}}{{ "," if not loop.last }}
 {%- endfor %}
       }

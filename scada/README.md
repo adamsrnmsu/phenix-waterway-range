@@ -8,7 +8,10 @@ waits up to 180 s for :1881 (FUXA spends ~60 s in plugin init), `POST /api/proje
 ## Template variables (`fuxa_project.json.j2`)
 - `opc_endpoint` — `opc.tcp://<opc-ip>:4840`
 - `tags` — list of `{rtu, point}`; produces tag name `<rtu>.<point>`, address `ns=2;s=<rtu>.<point>`
-  (must match the `ferrofire opc` node ids)
+  (must match the `ferrofire opc` node ids). `gen_configs.py` appends one `{rtu, point: "status"}` per RTU: the gateway's
+  comms node (1 ok, 0 lost, always Good status), after the point tags so their ids do not move.
+- Every tag has type `Double`. With `number`, FUXA 1.3.1 takes the write data type from the last value it read, so a
+  write before the first Good read (or after a gateway restart) has no value and fails silently (ferrofire-z9mh.29).
 - `view_name` — optional, default `Lock`
 
 Self-check: `python3 -I scada/test_fuxa_project.py` (needs jinja2).
@@ -30,6 +33,9 @@ only FUXA's own item types are used. Elements whose tag is missing are skipped (
 - Boat: three boats (lower pool / chamber / upper pool), shown by `boat.location` (<=100, 100..200, >=200). Each is a nested `<svg>`: the outer
   steps in x with `rtu-1.boat.location` (every 5 m, x = 60 + 2.6*loc), the inner steps in y with that body's level (every 1.0 unit) so the boat rides the water.
 - Telemetry table on the right, legend on the dark ground strip.
+- Comms badge per RTU above the table (`View.comms`, also in `pump_view.py`), from `<rtu>.status` (ferrofire-z9mh.17): green
+  `<rtu> COMMS OK` at >= 0.5, red `<rtu> COMMS LOST` below and before the first value. FUXA ignores OPC status codes, so
+  without it a lost RTU shows frozen values with no flag.
 FUXA 1.3.1 lessons (verified in the lab, see `docs/shots/hmi-animated/lab-*.png`):
 - `move` is discrete: while the value is inside `range` it animates to the absolute `toX,toY`. Continuous values need stepped ranges.
 - `move` on a `<g>` rewrites the children's coordinates from the bbox, so a group moved in x and a nested group moved in y cancel each

@@ -17,15 +17,23 @@ rtu() { docker exec opc-local-gw ferrofire probe --server "tcp://$1:1340" read "
 near() { awk -v a="$1" -v b="$2" 'BEGIN{d=a-b; exit !(d<0.01 && d>-0.01)}'; }
 status() { opc read "$1" | awk -F'\t' '{print $3}'; }
 wait_for() { local n=$1; for _ in $(seq 1 "$n"); do eval "$2" && return 0; sleep 1; done; return 1; }
+# a step that stops the provider starts it again on any exit
+trap 'docker start opc-local-provider >/dev/null 2>&1' EXIT
 
-NODES=$(jq -r '.devices.d_opc.tags[].name' "$PROJ")
-[ "$(echo "$NODES" | wc -l)" -eq 18 ] || fail "project does not hold 18 tags"
+# the 18 point tags; the 2 comms tags <rtu>.status (1 ok, 0 lost, always Good; ferrofire-z9mh.17) are apart
+NODES=$(jq -r '.devices.d_opc.tags[].name | select(endswith(".status") | not)' "$PROJ")
+[ "$(echo "$NODES" | wc -l)" -eq 18 ] || fail "project does not hold 18 point tags"
+[ "$(jq '[.devices.d_opc.tags[]] | length' "$PROJ")" -eq 20 ] || fail "project does not hold 20 tags (18 points, 2 comms)"
+[ "$(jq -r '[.devices.d_opc.tags[].type] | unique | join(",")' "$PROJ")" = Double ] || fail "a tag type is not Double (ferrofire-z9mh.29)"
+for r in rtu-1 rtu-2; do
+  [ "$(jq -r --arg i "COMMS_$r" '.hmi.views[0].items[$i].property.variableId' "$PROJ")" = "$(tid $r.status)" ] || fail "no comms badge for $r in the view"
+done
 
-# 1. FUXA: 18 numeric tags
+# 1. FUXA: 18 point tags and 2 comms tags, all Double
 wait_for 60 '[ "$(status rtu-1.lock.height)" = Good ] && [ "$(status rtu-2.lock.height)" = Good ]' || fail "the gateway does not have both RTUs Good"
 wait_for 60 'near "$(fv rtu-1.lowerwater.height)" 5' || fail "FUXA has no live value for rtu-1.lowerwater.height"
 sleep 3  # FUXA needs a moment to take socket writes after its device connects
-ok "FUXA: 18 tags in the project"
+ok "FUXA: 18 point tags and 2 comms tags (type Double), a comms badge for each RTU"
 
 # 2. a FUXA write reaches the RTU (DNP3 analog output 3 = var_rtu-1_O3). The real RTU logic sets the gate and valve
 # outputs again every 1000 ms cycle, so a write lives for about 1 s. The check asserts the write ARRIVED, not that it stays.
@@ -37,8 +45,8 @@ seen=0; for _ in $(seq 1 60); do near "$(o3)" $w && { seen=1; break; }; sleep 0.
 ok "FUXA write rtu-1.lowergate.open=$w -> DNP3 analog output -> RTU var_rtu-1_O3 changed $c -> $w"
 wait; sleep 3; echo "info: 3 s later var_rtu-1_O3 = $(o3) (the RTU logic owns the gate and valve outputs; a write is overwritten within about 1 cycle)"
 st=$(opc write rtu-2.uppergate.open 0); echo "$st" | grep -q Good || fail "opc write: $st"
-opc ls | grep -c Good | grep -qx 18 || fail "opc ls: not 18 Good nodes"
-ok "ferrofire opc ls (18 Good), write rtu-2.uppergate.open accepted (Good)"
+opc ls | grep -c Good | grep -qx 20 || fail "opc ls: not 20 Good nodes"
+ok "ferrofire opc ls (20 Good), write rtu-2.uppergate.open accepted (Good)"
 
 # 3. the real waterway: pools never change, only the lock level moves (only while a valve is open, toward that pool),
 # the boat moves, and one full transit happens (gates open in turn). Samples OPC and FUXA about every second.
@@ -91,7 +99,8 @@ print(f"ok: lock.height {min(lock)}..{max(lock)}, moved only with a valve open a
 print(f"ok: boat zones {seq}; lower gate first seen open at {opened.get('rtu-1.lowergate.open')}, upper gate at {opened.get('rtu-2.uppergate.open')} (s)")
 PY
 
-# 4. stop rtu-1: its nodes go Bad (last value kept), rtu-2 stays Good; start it: values recover, nothing restarts
+# 4. stop rtu-1: its nodes go Bad (last value kept), rtu-2 stays Good; start it: values recover, nothing restarts.
+# The comms badge: rtu-1.status 0 (LOST) while it is down, rtu-2.status stays 1, rtu-1.status 1 (OK) after the start.
 # stop rtu-1 while the lock level moves (a valve is open), so rtu-2 has something to show during the outage
 lockmoving() { local a b; a=$(fv rtu-2.lock.height); sleep 1; b=$(fv rtu-2.lock.height); ! near "$a" "$b" && awk -v h="$b" 'BEGIN{exit !(h>=6.5 && h<=13.5)}'; }
 wait_for 150 lockmoving || fail "the lock level never moved in 150 s"
@@ -102,6 +111,10 @@ bad() { [ "$(status rtu-1.lock.height)" = "BadCommunicationError" ]; }
 wait_for 30 bad || fail "rtu-1 nodes never went BadCommunicationError (now: $(status rtu-1.lock.height))"
 for n in $(echo "$NODES" | grep '^rtu-1'); do [ "$(status "$n")" = BadCommunicationError ] || fail "$n status $(status "$n")"; done
 for n in $(echo "$NODES" | grep '^rtu-2'); do [ "$(status "$n")" = Good ] || fail "$n not Good: $(status "$n")"; done
+[ "$(opc read rtu-1.status | cut -f2-)" = "$(printf '0\tGood')" ] || fail "OPC rtu-1.status is not 0 Good: $(opc read rtu-1.status)"
+wait_for 15 '[ "$(fv rtu-1.status)" = 0 ]' || fail "FUXA rtu-1.status is $(fv rtu-1.status), not 0: the badge does not show LOST"
+[ "$(fv rtu-2.status)" = 1 ] || fail "FUXA rtu-2.status is $(fv rtu-2.status), not 1"
+ok "comms badge: rtu-1.status 0 (LOST) in OPC (Good) and FUXA, rtu-2.status 1 (OK)"
 last=$(opc read rtu-1.lock.height | cut -f2)
 case "$last" in 0|"") fail "last value of rtu-1.lock.height not kept ($last)";; esac
 snap() { for n in $(echo "$NODES" | grep "^$1"); do echo "$n $(fv "$n")"; done; }
@@ -120,11 +133,12 @@ ok "telegraf: no rtu-1 points during the outage (error logged per node), rtu-2 c
 docker start opc-local-rtu-1 >/dev/null
 good() { [ "$(status rtu-1.lock.height)" = "Good" ]; }
 wait_for 30 good || fail "rtu-1 nodes did not recover"
+wait_for 15 '[ "$(fv rtu-1.status)" = 1 ]' || fail "FUXA rtu-1.status is $(fv rtu-1.status), not 1: the badge does not show OK"
 g1=$(snap rtu-1)
 wait_for 60 '[ "$(snap rtu-1)" != "$g1" ]' || fail "FUXA rtu-1 values do not move after recovery"
 wait_for 20 '[ "$(grep -c rtu=rtu-1 "$OUT")" != "$n1" ]' || fail "telegraf did not resume rtu-1 points"
 [ "$(docker inspect -f '{{.State.StartedAt}}' opc-local-fuxa)" = "$start_fuxa" ] && [ "$(docker inspect -f '{{.State.StartedAt}}' opc-local-gw)" = "$start_gw" ] || fail "FUXA or the gateway restarted"
-ok "rtu-1 up: OPC Good, FUXA moving again, telegraf resumed; FUXA and gateway not restarted"
+ok "rtu-1 up: OPC Good, comms badge OK, FUXA moving again, telegraf resumed; FUXA and gateway not restarted"
 
 # 5. a restarted RTU answers 0 with the DNP3 RESTART flag until its first provider update. The gateway must not take that 0
 # as a value (ferrofire-z9mh.20). Hold the RTU in that state: start rtu-1 while the provider is stopped.
@@ -144,7 +158,27 @@ wait_for 30 good || fail "rtu-1 not Good after the provider came back"
 wait_for 30 'near "$(fv rtu-1.lowerwater.height)" 5' || fail "FUXA lost the lower pool after the provider came back"
 ok "restarted RTU with no provider data yet: gateway reconnected, kept the last value (lower pool $v) with status $st, Good once real values came"
 
-# 6. telegraf output: every field is a float (line protocol: no integer 'i' suffix, no string value apart from Quality)
+# 6. a FUXA write before the first Good read reaches the RTU (ferrofire-z9mh.29). With tag type "number", FUXA takes the data
+# type of a write from the last value it read; a node that never had a value gives none, FUXA sends a write with no value and
+# the gateway answers BadTypeMismatch. Hold rtu-1 with no Good read: the provider stops and rtu-1 restarts (it answers RESTART,
+# step 5), then the gateway restarts while FUXA runs. FUXA clears its values (null) when the connection drops; rtu-1.status 0
+# after that means FUXA is subscribed to the new gateway. var_rtu-1_O3 comes back through the provider, which is stopped, so
+# the proof is the DNP3 command line in the RTU's event log. The new gateway's write tag starts at 0, so a write of 1 goes down.
+cmds() { docker exec opc-local-rtu-1 grep -c 'command at address 3 with value 1\.' /tmp/rtu-1-dnp3-outstation.log 2>/dev/null || echo 0; }
+docker stop -t 1 opc-local-rtu-1 opc-local-provider >/dev/null
+docker start opc-local-rtu-1 >/dev/null
+docker restart -t 1 opc-local-gw >/dev/null
+wait_for 30 '[ "$(fv rtu-1.status)" = null ]' || fail "FUXA did not see the gateway restart (rtu-1.status $(fv rtu-1.status))"
+wait_for 60 '[ "$(fv rtu-1.status)" = 0 ]' || fail "FUXA did not connect to the restarted gateway (rtu-1.status $(fv rtu-1.status))"
+st=$(status rtu-1.lowergate.open); f=$(fv rtu-1.lowergate.open); n0=$(cmds)
+[ "$st" = BadWaitingForInitialData ] && [ "$f" = null ] || fail "rtu-1.lowergate.open had a read before the write: OPC $st, FUXA $f"
+fset rtu-1.lowergate.open 1
+wait_for 10 '[ "$(cmds)" -gt "$n0" ]' || fail "a FUXA write before the first Good read did not reach the RTU: no DNP3 command at address 3 in its event log (OPC $st, FUXA $f)"
+docker start opc-local-provider >/dev/null
+wait_for 30 good || fail "rtu-1 not Good after the provider came back"
+ok "FUXA write rtu-1.lowergate.open=1 before the first Good read (OPC $st, FUXA $f) -> DNP3 command at address 3 in the rtu-1 event log"
+
+# 7. telegraf output: every field is a float (line protocol: no integer 'i' suffix, no string value apart from Quality)
 python3 -I - "$OUT" <<'PY' || fail "telegraf output has a non-float field"
 import re, sys
 ids = set(); rows = 0

@@ -109,7 +109,8 @@ def render(regs, nodes, tpl_dir=HERE, dnp3=False, view=lock_view, rtu_scale=None
     gw["rtus"] = rtus
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(tpl_dir), keep_trailing_newline=True)
     endpoint = f"opc.tcp://{opc_ip}:4840"
-    ftags = [{"rtu": r, "point": f"{d}.{f}"} for r, d, f in flat]
+    # the point tags, then one comms tag per RTU (ns=2;s=<rtu>.status, 1 ok / 0 lost): appended, so the point tag ids stay
+    ftags = [{"rtu": r, "point": f"{d}.{f}"} for r, d, f in flat] + [{"rtu": r["name"], "point": "status"} for r in rtus]
     fuxa = env.get_template("fuxa_project.json.j2").render(
         opc_endpoint=endpoint, tags=ftags,
         view=view.build({f"{t['rtu']}.{t['point']}": f"t{i}" for i, t in enumerate(ftags, 1)}))
@@ -190,7 +191,10 @@ def self_test():
     tele = tomllib.loads(files["telegraf.conf"])["inputs"]["opcua"][0]
     opc_nodes = {p["node"] for r in gw["rtus"] for p in r["points"]}
     tele_ids = {n["identifier"] for n in tele["nodes"]}
-    fuxa_addr = {t["address"] for t in fuxa["devices"]["d_opc"]["tags"].values()}
+    fuxa_tags = fuxa["devices"]["d_opc"]["tags"].values()
+    assert {t["type"] for t in fuxa_tags} == {"Double"}  # "number": no write before the first Good read (ferrofire-z9mh.29)
+    fuxa_addr = {t["address"] for t in fuxa_tags} - {"ns=2;s=rtu-1.status", "ns=2;s=rtu-2.status"}
+    assert len(fuxa_tags) == len(fuxa_addr) + 2 and {"COMMS_rtu-1", "COMMS_rtu-2"} <= set(fuxa["hmi"]["views"][0]["items"])
     ip2rtu = {r["host"]: r["name"] for r in gw["rtus"]}
     assert set(ip2rtu) == {"10.1.1.101", "10.1.1.102"} and len(regs) == 20
     for r in regs:  # every RTU register point is readable/writable through all three consumers

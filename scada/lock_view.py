@@ -109,6 +109,31 @@ class View:
             f"<{tag} id='{iid}' type='svg-ext-shapes' style='{style}' {attrs}>{markup}</{tag}>"
         )
 
+    def comms(self, x, y):
+        """One badge per RTU status tag `<rtu>.status` (1 ok, 0 lost; ferrofire-z9mh.17), left to right from x. FUXA ignores
+        OPC status codes, so without it a lost RTU shows frozen values with no flag. Before the first value it shows LOST."""
+        for i, var in enumerate(sorted(n for n in self.t if n.endswith(".status"))):
+            bx, rtu = x + 170 * i, var[: -len(".status")]
+            rng = [
+                {"type": "range", "min": -BIG, "max": 0.4999, "color": SHUT_C, "stroke": "#222"},
+                {"type": "range", "min": 0.5, "max": BIG, "color": OPEN_C, "stroke": "#222"},
+            ]
+            self.shape(
+                f"COMMS_{rtu}",
+                f"<rect x='{bx}' y='{y}' width='160' height='26' rx='5'/>",
+                var=var,
+                ranges=rng,
+                attrs=f"fill='{SHUT_C}' stroke='#222'",
+            )
+            up, down = (0.5, BIG), (-BIG, 0.4999)
+            for state, show, hide, style in (("OK", up, down, "display:none"), ("LOST", down, up, "")):
+                self.shape(
+                    f"COMMS{state}_{rtu}",
+                    self.text(bx + 80, y + 18, f"{rtu} COMMS {state}", 13, "#fff", "middle", "bold"),
+                    [self.act(var, "show", *show), self.act(var, "hide", *hide)],
+                    style=style,
+                )
+
     def static(self, markup):
         self.svg.append(markup)
 
@@ -431,6 +456,7 @@ def build(tag_ids):
         v.valve("lower", "rtu-1.lowervalve.open", 250, 400, "LOWER VALVE", 325)
     if v.has("rtu-2.uppervalve.open"):
         v.valve("upper", "rtu-2.uppervalve.open", 500, 650, "UPPER VALVE", 575)
+    v.comms(900, 30)
     # table
     ty = 100
     s(
