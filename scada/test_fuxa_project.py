@@ -7,7 +7,7 @@ from jinja2 import Environment
 
 POINTS = ["rtu-1.lowerwater.height", "rtu-1.lock.height", "rtu-2.lock.height", "rtu-2.upperwater.height",
           "rtu-1.lowergate.open", "rtu-2.uppergate.open", "rtu-1.lowervalve.open", "rtu-2.uppervalve.open",
-          "rtu-1.boat.location", "rtu-1.boat.direction"]
+          "rtu-1.boat.location", "rtu-1.boat.direction", "rtu-1.status", "rtu-2.status"]
 
 
 def render(points):
@@ -22,6 +22,7 @@ p, ids = render(POINTS)
 d = p["devices"]["d_opc"]
 assert d["type"] == "OPCUA" and d["property"]["address"] == "opc.tcp://10.1.2.50:4840"
 assert d["tags"]["t1"]["address"] == "ns=2;s=rtu-1.lowerwater.height"
+assert {t["type"] for t in d["tags"].values()} == {"Double"}  # "number": no write before the first Good read (ferrofire-z9mh.29)
 v = p["hmi"]["views"][0]
 items, svg = v["items"], v["svgcontent"]
 # every item id is an element id in the svg, and every tag/variable it references exists
@@ -69,6 +70,17 @@ for loc in (0, 99.9, 100, 100.001, 102.998, 114, 150, 199.9, 200, 200.001, 250, 
         # the keel on the water: never below the surface (y grows down), at most one level step above it
         assert surface - lock_view.PXL * lock_view.LVL_STEP - 1e-9 <= bottom <= surface + 1e-9, (loc, n, bottom, surface)
         assert all(x + lock_view.BW <= g0 or x >= g1 for g0, g1 in ((316, 326), (574, 584))), (loc, n, x)
+# comms badge per RTU (ferrofire-z9mh.17): colour and label follow <rtu>.status (1 ok, 0 lost); LOST until the first value
+for rtu in ("rtu-1", "rtu-2"):
+    sid = ids[f"{rtu}.status"]
+    badge = items[f"COMMS_{rtu}"]["property"]
+    assert badge["variableId"] == sid and {r["color"] for r in badge["ranges"]} == {lock_view.OPEN_C, lock_view.SHUT_C}
+    for state, shown_at in (("OK", 1), ("LOST", 0)):
+        acts = items[f"COMMS{state}_{rtu}"]["property"]["actions"]
+        assert {a["variableId"] for a in acts} == {sid}
+        assert hit(acts, sid, shown_at, "show") and hit(acts, sid, 1 - shown_at, "hide"), (rtu, state)
+    assert f"id='COMMSOK_{rtu}' type='svg-ext-shapes' style='display:none'" in svg
+    assert f"id='COMMSLOST_{rtu}' type='svg-ext-shapes' style=''" in svg
 # degrade gracefully when the boat tags are absent (older register map): no boat items, view still renders
 p2, _ = render([x for x in POINTS if ".boat." not in x])
 assert not any(k.startswith("BOAT") for k in p2["hmi"]["views"][0]["items"])

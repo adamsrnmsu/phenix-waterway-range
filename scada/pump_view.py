@@ -56,6 +56,7 @@ def build(tag_ids):
         two_colour(v, "VALVE", f"<polygon points='{vx - 14},{vy - 14} {vx + 14},{vy + 14} {vx + 14},{vy - 14} {vx - 14},{vy + 14}'/>", VALVE)
         s(f"<line x1='{vx}' y1='{ty + th}' x2='{vx}' y2='{vy - 14}' stroke='#3d4348' stroke-width='8'/>")
         s(v.text(vx + 24, vy + 5, "OUTLET VALVE", 12, "#16324f"))
+    v.comms(780, 30)
     # table
     tx0, ty0 = 780, 100
     s(f"<rect x='{tx0 - 12}' y='{ty0 - 24}' width='490' height='{34 + 20 * len(TABLE)}' rx='6' fill='#fff' stroke='#c6d0da'/>")

@@ -44,14 +44,15 @@ docker exec opc-local-gw ferrofire probe --server tcp://10.1.1.101:1340 read var
 
 ## What check.sh proves
 
-1. FUXA holds the 18 tags.
-2. A write sent through the FUXA socket (the path of the HMI button) reaches the RTU. The check sees `var_rtu-1_O3` change. The RTU logic overwrites it after about 1 s, so the check tests that the write arrived. `ferrofire opc ls` and `write` work too.
+1. FUXA holds the 18 point tags and 2 comms tags, `rtu-1.status` and `rtu-2.status`. Every tag has the type `Double`. The view has a comms badge for each RTU.
+2. A write sent through the FUXA socket (the path of the HMI button) reaches the RTU. The check sees `var_rtu-1_O3` change. The RTU logic overwrites it after about 1 s, so the check tests that the write arrived. `ferrofire opc ls` (20 Good nodes) and `write` work too.
 3. The check samples OPC and FUXA about every second until one boat transit ends (300 s limit). In every sample the lower pool is 5 and the upper pool is 15. The lock level moves only while a valve is open, and toward the pool of that valve. The boat crosses all three zones. Both gates open. The lock level covers at least 9 m.
-4. When `rtu-1` stops, its nodes get `BadCommunicationError` and keep the last value. FUXA shows the frozen values. `rtu-2` stays Good and moves. Telegraf writes no `rtu-1` points and logs an error for each node. When `rtu-1` starts again, all three recover. FUXA and the gateway do not restart.
+4. When `rtu-1` stops, its nodes get `BadCommunicationError` and keep the last value. FUXA shows the frozen values. `rtu-2` stays Good and moves. Telegraf writes no `rtu-1` points and logs an error for each node. When `rtu-1` starts again, all three recover. FUXA and the gateway do not restart. The comms tag `rtu-1.status` is 0 while `rtu-1` is down, so its badge shows LOST. `rtu-2.status` stays 1. After the start, `rtu-1.status` is 1 again and the badge shows OK.
 5. The check stops the provider and starts `rtu-1` again. The RTU has no model data yet. The gateway must reconnect and keep the last value (the lower pool stays 5). It must not show the power-up 0 of the RTU as a reading. The status must stay Bad until real values come, so that the old values do not show as Good. The check then starts the provider again.
-6. Every Telegraf field is a float, and all 18 fields appear.
+6. A FUXA write before the first Good read reaches the RTU (bead ferrofire-z9mh.29). The check stops the provider, starts `rtu-1` again and restarts the gateway while FUXA runs. Every `rtu-1` node is then `BadWaitingForInitialData`, and FUXA has no value for it. A FUXA write of 1 to `rtu-1.lowergate.open` must put a DNP3 command line for address 3 in the RTU event log `/tmp/rtu-1-dnp3-outstation.log`. The check cannot use `var_rtu-1_O3` here, because that value comes back through the provider, and the provider is stopped. With the tag type `number`, FUXA sends this write with no value and the gateway answers `BadTypeMismatch`.
+7. Every Telegraf field is a float, and all 18 fields appear.
 
-Step 5 needs a ferrofire binary with the fixes for beads ferrofire-z9mh.20 and ferrofire-z9mh.24. An older binary fails that step.
+Step 5 needs a ferrofire binary with the fixes for beads ferrofire-z9mh.20 and ferrofire-z9mh.24. An older binary fails that step. Steps 1, 2 and 4 need a binary that serves the status node `<rtu>.status` (bead ferrofire-z9mh.17).
 
 ## Check from the logs
 
@@ -71,7 +72,7 @@ FUXA draws the keel of the boat on the water surface, never under it. `scada/loc
 
 The boat waits at x=150 in the lock chamber while a valve is open. The original bennu physics did not do this: there the boat moved on through a filling chamber.
 
-FUXA does not read the OPC status code. It shows the last value of a Bad node with no flag. The check tests this by watching for frozen values.
+FUXA does not read the OPC status code. It shows the last value of a Bad node with no flag. The check tests this by watching for frozen values. The gateway also serves a status node `ns=2;s=<rtu>.status` for each RTU: 1 while the RTU answers, 0 when it is lost. The status code of this node is always Good, so FUXA shows the 0. The comms badge in the top right of the view reads it.
 
 ## Notes
 
