@@ -164,7 +164,8 @@ ok "restarted RTU with no provider data yet: gateway reconnected, kept the last 
 # step 5), then the gateway restarts while FUXA runs. FUXA clears its values (null) when the connection drops; rtu-1.status 0
 # after that means FUXA is subscribed to the new gateway. var_rtu-1_O3 comes back through the provider, which is stopped, so
 # the proof is the DNP3 command line in the RTU's event log. The new gateway's write tag starts at 0, so a write of 1 goes down.
-cmds() { docker exec opc-local-rtu-1 grep -c 'command at address 3 with value 1\.' /tmp/rtu-1-dnp3-outstation.log 2>/dev/null || echo 0; }
+# grep -c prints 0 and exits 1 when nothing matches: no '|| echo 0', or the count reads "0 0"
+cmds() { local n; n=$(docker exec opc-local-rtu-1 grep -c 'command at address 3 with value 1\.' /tmp/rtu-1-dnp3-outstation.log 2>/dev/null); echo "${n:-0}"; }
 docker stop -t 1 opc-local-rtu-1 opc-local-provider >/dev/null
 docker start opc-local-rtu-1 >/dev/null
 docker restart -t 1 opc-local-gw >/dev/null
