@@ -16,6 +16,9 @@ fset() { docker exec -e NODE_PATH=/opt/fuxa/node_modules opc-local-fuxa node /de
 rtu() { docker exec opc-local-gw ferrofire probe --server "tcp://$1:1340" read "$2" | sed 's/.*=//'; }
 near() { awk -v a="$1" -v b="$2" 'BEGIN{d=a-b; exit !(d<0.01 && d>-0.01)}'; }
 status() { opc read "$1" | awk -F'\t' '{print $3}'; }
+# DNP3 commands at analog output 3 with value $1 in the rtu-1 event log. grep -c prints 0 and exits 1 when nothing
+# matches: no '|| echo 0', or the count reads "0 0".
+cmds() { local n; n=$(docker exec opc-local-rtu-1 grep -c "command at address 3 with value $1\\." /tmp/rtu-1-dnp3-outstation.log 2>/dev/null); echo "${n:-0}"; }
 wait_for() { local n=$1; for _ in $(seq 1 "$n"); do eval "$2" && return 0; sleep 1; done; return 1; }
 # a step that stops the provider starts it again on any exit
 trap 'docker start opc-local-provider >/dev/null 2>&1' EXIT
@@ -36,14 +39,15 @@ sleep 3  # FUXA needs a moment to take socket writes after its device connects
 ok "FUXA: 18 point tags and 2 comms tags (type Double), a comms badge for each RTU"
 
 # 2. a FUXA write reaches the RTU (DNP3 analog output 3 = var_rtu-1_O3). The real RTU logic sets the gate and valve
-# outputs again every 1000 ms cycle, so a write lives for about 1 s. The check asserts the write ARRIVED, not that it stays.
+# outputs again every 1000 ms cycle, so a write lives for about 1 s. The check asserts the write ARRIVED, not that it stays:
+# the proof is the DNP3 command line in the RTU's event log, because a poll of the output can miss the 1 s (ferrofire-897w).
 o3() { docker exec opc-local-gw ferrofire probe --server tcp://10.1.1.101:1340 read var_rtu-1_O3 | sed 's/.*=//'; }
 c=$(o3 | awk '{printf "%d", $1+0.5}'); w=$((1 - c))
-fset rtu-1.lowergate.open $w &  # in the background: the poll below starts at once
-seen=0; for _ in $(seq 1 60); do near "$(o3)" $w && { seen=1; break; }; sleep 0.05; done  # polls fast: the write lives about 1 s
-[ $seen = 1 ] || fail "RTU var_rtu-1_O3 is not $w after the FUXA write (was $c)"
-ok "FUXA write rtu-1.lowergate.open=$w -> DNP3 analog output -> RTU var_rtu-1_O3 changed $c -> $w"
-wait; sleep 3; echo "info: 3 s later var_rtu-1_O3 = $(o3) (the RTU logic owns the gate and valve outputs; a write is overwritten within about 1 cycle)"
+n0=$(cmds $w)
+fset rtu-1.lowergate.open $w
+wait_for 10 '[ "$(cmds $w)" -gt "$n0" ]' || fail "the FUXA write rtu-1.lowergate.open=$w did not reach the RTU: no DNP3 command at address 3 with value $w in its event log (output was $c)"
+ok "FUXA write rtu-1.lowergate.open=$w -> DNP3 analog output 3 command in the rtu-1 event log (output was $c)"
+sleep 3; echo "info: 3 s later var_rtu-1_O3 = $(o3) (the RTU logic owns the gate and valve outputs; a write is overwritten within about 1 cycle)"
 st=$(opc write rtu-2.uppergate.open 0); echo "$st" | grep -q Good || fail "opc write: $st"
 opc ls | grep -c Good | grep -qx 20 || fail "opc ls: not 20 Good nodes"
 ok "ferrofire opc ls (20 Good), write rtu-2.uppergate.open accepted (Good)"
@@ -66,7 +70,7 @@ def sample():
     byid = {r["id"]: float(r["value"]) for r in json.load(urllib.request.urlopen(url, timeout=5))}
     return o, {n: byid[i] for n, i in tags.items()}
 zone = lambda x: 0 if x <= 100 else 1 if x <= 200 else 2
-t0 = time.time(); n = 0; prev = None; hist = []; seq = []; lock = []; opened = {}
+t0 = time.time(); n = 0; prev = None; pend = None; hist = []; seq = []; lock = []; opened = {}
 while time.time() - t0 < limit:
     o, f = sample(); n += 1; t = time.time() - t0
     for src, vals in (("OPC", {k: v[0] for k, v in o.items()}), ("FUXA", f)):
@@ -77,13 +81,16 @@ while time.time() - t0 < limit:
     if bad: sys.exit(f"nodes not Good: {bad}")
     h = o["rtu-1.lock.height"][0]; lock.append(h)
     if not LOW - 0.01 <= h <= UP + 0.01: sys.exit(f"lock.height {h} outside the pools")
-    hist = (hist + [(o["rtu-1.lowervalve.open"][0] == 1, o["rtu-2.uppervalve.open"][0] == 1)])[-3:]
+    # The gateway polls rtu-1 (level, lower valve) and rtu-2 (upper valve) on their own 1 s scans, so a sample can show the
+    # level move before the valve that moves it (ferrofire-65bk). A move is judged with the valve flags of the 2 samples
+    # before it, its own, and the one after it.
+    hist = (hist + [(o["rtu-1.lowervalve.open"][0] == 1, o["rtu-2.uppervalve.open"][0] == 1)])[-4:]
+    allowed = ({-1} if any(a for a, _ in hist) else set()) | ({1} if any(b for _, b in hist) else set())
+    if pend and pend[0] not in allowed: sys.exit(pend[1] + f", next {hist[-1]}")
+    pend = None
     if prev is not None and abs(h - prev) > 0.05:
-        allowed = set()
-        if any(a for a, _ in hist): allowed.add(-1)
-        if any(b for _, b in hist): allowed.add(1)
         d = 1 if h > prev else -1
-        if d not in allowed: sys.exit(f"lock.height moved {prev} -> {h} with valves {hist} (t={t:.0f}s): wrong direction or no valve open")
+        if d not in allowed: pend = (d, f"lock.height moved {prev} -> {h} with valves {hist} (t={t:.0f}s): wrong direction or no valve open")
     prev = h
     for g in ("rtu-1.lowergate.open", "rtu-2.uppergate.open"):
         if o[g][0] == 1: opened.setdefault(g, t)
@@ -164,17 +171,15 @@ ok "restarted RTU with no provider data yet: gateway reconnected, kept the last 
 # step 5), then the gateway restarts while FUXA runs. FUXA clears its values (null) when the connection drops; rtu-1.status 0
 # after that means FUXA is subscribed to the new gateway. var_rtu-1_O3 comes back through the provider, which is stopped, so
 # the proof is the DNP3 command line in the RTU's event log. The new gateway's write tag starts at 0, so a write of 1 goes down.
-# grep -c prints 0 and exits 1 when nothing matches: no '|| echo 0', or the count reads "0 0"
-cmds() { local n; n=$(docker exec opc-local-rtu-1 grep -c 'command at address 3 with value 1\.' /tmp/rtu-1-dnp3-outstation.log 2>/dev/null); echo "${n:-0}"; }
 docker stop -t 1 opc-local-rtu-1 opc-local-provider >/dev/null
 docker start opc-local-rtu-1 >/dev/null
 docker restart -t 1 opc-local-gw >/dev/null
 wait_for 30 '[ "$(fv rtu-1.status)" = null ]' || fail "FUXA did not see the gateway restart (rtu-1.status $(fv rtu-1.status))"
 wait_for 60 '[ "$(fv rtu-1.status)" = 0 ]' || fail "FUXA did not connect to the restarted gateway (rtu-1.status $(fv rtu-1.status))"
-st=$(status rtu-1.lowergate.open); f=$(fv rtu-1.lowergate.open); n0=$(cmds)
+st=$(status rtu-1.lowergate.open); f=$(fv rtu-1.lowergate.open); n0=$(cmds 1)
 [ "$st" = BadWaitingForInitialData ] && [ "$f" = null ] || fail "rtu-1.lowergate.open had a read before the write: OPC $st, FUXA $f"
 fset rtu-1.lowergate.open 1
-wait_for 10 '[ "$(cmds)" -gt "$n0" ]' || fail "a FUXA write before the first Good read did not reach the RTU: no DNP3 command at address 3 in its event log (OPC $st, FUXA $f)"
+wait_for 10 '[ "$(cmds 1)" -gt "$n0" ]' || fail "a FUXA write before the first Good read did not reach the RTU: no DNP3 command at address 3 in its event log (OPC $st, FUXA $f)"
 docker start opc-local-provider >/dev/null
 wait_for 30 good || fail "rtu-1 not Good after the provider came back"
 ok "FUXA write rtu-1.lowergate.open=1 before the first Good read (OPC $st, FUXA $f) -> DNP3 command at address 3 in the rtu-1 event log"
