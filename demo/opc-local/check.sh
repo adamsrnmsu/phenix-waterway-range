@@ -20,8 +20,15 @@ status() { opc read "$1" | awk -F'\t' '{print $3}'; }
 # matches: no '|| echo 0', or the count reads "0 0".
 cmds() { local n; n=$(docker exec opc-local-rtu-1 grep -c "command at address 3 with value $1\\." /tmp/rtu-1-dnp3-outstation.log 2>/dev/null); echo "${n:-0}"; }
 wait_for() { local n=$1; for _ in $(seq 1 "$n"); do eval "$2" && return 0; sleep 1; done; return 1; }
-# a step that stops the provider starts it again on any exit
-trap 'docker start opc-local-provider >/dev/null 2>&1' EXIT
+# load the FUXA project with this sampling time (ms) and wait until FUXA runs it. The POST restarts the FUXA runtime, so curl
+# may get an empty reply: judge by reading the project back.
+sampling() {
+  jq --argjson ms "$1" '.devices.d_opc.polling = $ms' "$PROJ" | curl -s -m 60 -X POST -H 'Content-Type: application/json' --data-binary @- $FUXA/api/project >/dev/null
+  wait_for 60 '[ "$(curl -fs -m 3 $FUXA/api/project | jq .devices.d_opc.polling)" = '"$1"' ] && near "$(fv rtu-1.lowerwater.height)" 5'
+}
+# a step that stops the provider starts it again on any exit, and step 8 puts the FUXA project back
+slow=
+trap 'docker start opc-local-provider >/dev/null 2>&1; [ -z "$slow" ] || sampling "$slow"' EXIT
 
 # the 18 point tags; the 2 comms tags <rtu>.status (1 ok, 0 lost, always Good; ferrofire-z9mh.17) are apart
 NODES=$(jq -r '.devices.d_opc.tags[].name | select(endswith(".status") | not)' "$PROJ")
@@ -196,4 +203,14 @@ for line in open(sys.argv[1]):
 assert len(ids) == 18, f"{len(ids)} distinct fields: {sorted(ids)}"
 print(f"ok: telegraf: {rows} points, 18 distinct float fields")
 PY
+
+# 8. FUXA shows the gateway value when the lock level or the boat stands still (ferrofire-z9mh.30). A change that comes sooner
+# than the sampling time after the last one is held. ferrofire before the fix for ferrofire-z9mh.28 lost a held change when
+# no new change came, and FUXA kept the old value for up to 51 s. The RTUs give a new value every 1 s, so at the normal
+# sampling time of 1000 ms a change is held only by chance (17 stops in a row showed no fault with the old binary). At
+# 3000 ms the old binary was wrong at 9 stops of 9.
+slow=$(jq .devices.d_opc.polling "$PROJ")
+sampling 3000 || fail "FUXA did not load the project with a sampling time of 3000 ms"
+sleep 5  # the first values after the reload
+python3 -I "$HERE/stale.py" "$PROJ" $FUXA || fail "FUXA kept an old value while the gateway value stood still"
 echo "ALL CHECKS PASSED"
