@@ -51,8 +51,9 @@ docker exec opc-local-gw ferrofire probe --server tcp://10.1.1.101:1340 read var
 5. The check stops the provider and starts `rtu-1` again. The RTU has no model data yet. The gateway must reconnect and keep the last value (the lower pool stays 5). It must not show the power-up 0 of the RTU as a reading. The status must stay Bad until real values come, so that the old values do not show as Good. The check then starts the provider again.
 6. A FUXA write before the first Good read reaches the RTU (bead ferrofire-z9mh.29). The check stops the provider, starts `rtu-1` again and restarts the gateway while FUXA runs. Every `rtu-1` node is then `BadWaitingForInitialData`, and FUXA has no value for it. A FUXA write of 1 to `rtu-1.lowergate.open` must put a DNP3 command line for address 3 in the RTU event log `/tmp/rtu-1-dnp3-outstation.log`. The check cannot use `var_rtu-1_O3` here, because that value comes back through the provider, and the provider is stopped. With the tag type `number`, FUXA sends this write with no value and the gateway answers `BadTypeMismatch`.
 7. Every Telegraf field is a float, and all 18 fields appear.
+8. FUXA shows the gateway value when the lock level or the boat stands still. The check loads the FUXA project with a sampling time of 3000 ms and runs `stale.py` for about one lock cycle. When a gateway value stays the same for 3 s, FUXA must show it within 3 s more. The normal sampling time is 1000 ms, and there the fault of bead ferrofire-z9mh.28 shows only by chance. The check loads the normal project again when it ends.
 
-Step 5 needs a ferrofire binary with the fixes for beads ferrofire-z9mh.20 and ferrofire-z9mh.24. An older binary fails that step. Steps 1, 2 and 4 need a binary that serves the status node `<rtu>.status` (bead ferrofire-z9mh.17).
+Step 5 needs a ferrofire binary with the fixes for beads ferrofire-z9mh.20 and ferrofire-z9mh.24. An older binary fails that step. Step 8 needs the fix for bead ferrofire-z9mh.28. Steps 1, 2 and 4 need a binary that serves the status node `<rtu>.status` (bead ferrofire-z9mh.17).
 
 ## Check from the logs
 
