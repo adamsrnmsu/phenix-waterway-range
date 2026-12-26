@@ -7,6 +7,7 @@
 *.gate.lock*
 .build/
 images/overlays/bennu-arm64/
+images/overlays/bennu-amd64/
 images/overlays/ferrofire/
 images/overlays/opc-arm64/usr/
 

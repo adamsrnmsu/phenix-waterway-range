@@ -24,6 +24,14 @@ bennu-arm64 (jammy): needs `images/overlays/bennu-arm64/` (gitignored, 540 MB) m
 `docker cp <id>:/usr/local images/overlays/bennu-arm64/usr/`, then rebuild pybennu's x86 swig `_Endpoint.so` with `images/build_endpoint_so.sh` (run in bennu:arm64, /out = the swig dir in the overlay), delete `_Endpoint.pyd`.
 Smoke: `docker run --rm --network host -v .build/bennu-src/data:/data -v images/bennu-smoke.sh:/smoke.sh bennu:arm64 bash /smoke.sh`.
 Gotchas: vmdb scripts run under `sh -ec` (POSIX only); after experiment start, `mm namespace X clear cc filter` before `cc exec` (a leftover filter silently swallows commands); never `cc exec bennu-brash --help` (it blocks miniccc).
+
+bennu-amd64 (jammy): `images/scripts/bennu-amd64.sh` is a symlink to `bennu-arm64.sh`. It needs `images/overlays/bennu-amd64/`
+(gitignored), made by `images/bennu-amd64-overlay.sh <sceptre-bennu checkout>`. The script builds `bennu:amd64` from the same
+Dockerfile as arm64 under `--platform linux/amd64`, then copies its `/usr/local` into the overlay. On Apple Silicon the build is
+emulated. The amd64 image keeps opendssdirect.py. Only the aarch64 build drops it. There is no `bennu-amd64.env` here. The ferrofire repo has the recipe that uses both (run its `build-overlay.sh` for amd64 first):
+`ARCH=amd64 images/build.sh ../../../ferrofire/infra/deploy/recipes/bennu-ferrofire-amd64`
+`ARCH=amd64` is necessary because that recipe does not set it. The relative path works only if the ferrofire checkout is next to this one.
+
 Kali: RELEASE=kali-rolling, MIRROR=http://http.kali.org/kali; build.sh seds the vmdb's linux-{image,headers}-amd64 to -arm64.
 
 caldera-arm64 (noble mingui, built + verified in ww-ebo.5 via topologies/caldera-test; the app-added server node lacks arm64 machine/bios attrs so define the caldera node in the topology; phenix default config lacks `magma`, pass a `config:` adding it for the UI): `scripts/caldera.sh` installs Caldera 5.2.0 (+ activeshadow modbus/dnp3/ot/phenix plugins, magma UI built with a temporary Node 22) in `/opt/caldera` with a venv and a `caldera.service` (`server.py --insecure`, so the phenix-injected `conf/default.yml` is used). Sandcat's default agent arch is sed-patched to arm64. Firefox from the Mozilla apt repo for the app's XFCE autostart.
