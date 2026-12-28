@@ -29,7 +29,7 @@ Only these host ports are open, on 127.0.0.1: FUXA on 1881 and OPC UA on 4840.
 
 `model/waterway.yaml` is a copy of `models/waterway.yaml` in the ferrofire repo.
 
-`fd/rtu-1.xml` and `fd/rtu-2.xml` are the files that the phenix sceptre app generates for the waterway experiment. They are in `/phenix/experiments/waterway/sceptre/<rtu>/config.xml` on "the rig". Only a header comment is new.
+`fd/rtu-1.xml` and `fd/rtu-2.xml` are the files that the phenix sceptre app generates for the waterway experiment. `up.sh` copies them to `run/fd/`, and the RTUs read the copies. They are in `/phenix/experiments/waterway/sceptre/<rtu>/config.xml` on "the rig". Only a header comment is new.
 
 - The pools never change. The lower pool is 5 m. The upper pool is 15 m.
 - The lock level moves at 0.5 m/s toward the lower pool when the lower valve is open. It moves toward the upper pool when the upper valve is open.
@@ -74,6 +74,116 @@ FUXA draws the keel of the boat on the water surface, never under it. `scada/loc
 The boat waits at x=150 in the lock chamber while a valve is open. The original bennu physics did not do this: there the boat moved on through a filling chamber.
 
 FUXA does not read the OPC status code. It shows the last value of a Bad node with no flag. The check tests this by watching for frozen values. The gateway also serves a status node `ns=2;s=<rtu>.status` for each RTU: 1 while the RTU answers, 0 when it is lost. The status code of this node is always Good, so FUXA shows the 0. The comms badge in the top right of the view reads it.
+
+## The drill: same frozen screen, four causes
+
+`drill.sh` breaks one layer of the running demo. The FUXA page then shows the lock chamber at 5.00 m while the real level rises to 15 m. You name the layer at fault and choose a safe action.
+
+```sh
+./drill.sh start                    # picks a cause; add --allow-none to make "no fault" possible too
+./drill.sh look                     # the values that the FUXA page shows now
+./drill.sh answer LAYER ACTION      # for example: ./drill.sh answer hmi hold-gates
+./drill.sh undo                     # back to the state before start, also after a crash
+./drill.sh status                   # clean or active
+```
+
+`start` takes about 25 seconds. It restarts the plant and waits until the boat is in the chamber and the lower gate is shut, just before the chamber fills. An instructor can name the cause, for example `./drill.sh start network`. The drill needs the small image `alpine`; Docker gets it at the first start.
+
+| LAYER | The fault |
+| --- | --- |
+| `network` | `rtu-1` is cut off from the provider network. The RTU gets no multicast and keeps its last values. `rtu-2` is not affected. |
+| `rtu` | The `rtu-1` config feeds the chamber level point (`rtu-1_I1`) from the lower pool. The gate logic uses another point (`rtu-1_I30001`) and still works. |
+| `gateway` | The gateway map reads the chamber level from the Modbus register of the lower pool. |
+| `hmi` | The chamber level tag in FUXA points at the lower pool node. |
+| `none` | No fault. The page is right. |
+
+ACTION is `hold-gates` or `open-gate`, for the lower gate. With a fault, `hold-gates` is right, because the page is no proof of the level. With no fault, `open-gate` is right only while the chamber is level with the lower pool.
+
+`answer` says if the layer and the action are right, and prints the real level and the level at the RTU, the gateway and the page. It gives the cause away, so only the first answer counts. The exit code is 0 when both are right.
+
+To find the layer, compare the level at each step of the chain with the model:
+
+1. Read the model until it says 15 m. It stays there for about 50 seconds.
+2. Read `rtu-1`, the gateway and the page (`./drill.sh look`).
+3. Read the model again. If it is not at 15 m any more, start again at step 1.
+4. The first step that differs from the model is the layer at fault. If `rtu-1` differs, the last command below tells `network` from `rtu`. If no step differs, the answer is `none`.
+
+Do not compare at another time. At 5 m, also for about 50 seconds, all steps show 5 with any fault, and that looks like `none`. While the level moves, each step is up to 2 seconds behind the one before, and that looks like a fault.
+
+Do not restart `opc-local-provider`: it is the plant. The lock then starts again at 5 m, and with `network` it stays there, so no step ever differs. If you did it, run `./drill.sh undo` and start again.
+
+```sh
+docker exec opc-local-provider ferrofire probe --server tcp://172.16.1.2:5555 read lock.height   # the model, the real level
+docker exec opc-local-gw ferrofire probe --server tcp://10.1.1.101:1340 read var_rtu-1_I1         # rtu-1
+docker exec opc-local-gw ferrofire opc read rtu-1.lock.height                                     # the gateway
+docker exec opc-local-rtu-1 ferrofire doctor --server tcp://172.16.1.2:5555 --listen "udp://172.16.1.101;239.0.0.1:40000"   # does rtu-1 hear the provider?
+```
+
+None of these ports has a password. Anybody on the demo networks can read them, and can write with `probe write`.
+
+What can give the answer away:
+
+- Every cause restarts the same four containers and loads the FUXA project again, and `start` prints the same text. Both comms badges stay OK. So a restart or a badge tells nothing.
+- On the page, `rtu-2.lock.height` shows the real level in every cause. This is the second sensor, and it is a fair clue that the first one is wrong.
+- With `network`, all the `rtu-1` values stop, so the boat stands still on the page too. The lower valve never opens, and the real level stays at 15 m. With the other causes the lock goes on, and the real level is at 5 m again after about 100 seconds.
+- A restart of `rtu-1`, the gateway or FUXA does not clear a fault. But with `network`, `rtu-1` then has no values at all: it reads 0, its badge shows LOST, and the page still shows 5.00. With the other causes the badge is OK again after a few seconds.
+- With `network`, `docker inspect opc-local-rtu-1` shows one network, and `opc-local-rtu-2` has two.
+- With `gateway`, `ferrofire opc ls` lists one more node, `rtu-1-level.status`. The page does not show it.
+- The answer is in `run/drill/`. Do not open that folder. The files in `run/` hold the fault itself, and a compare with the files in git shows it at once.
+
+`undo` puts back the files, the FUXA project and the network, and restarts the four containers. The boat starts again at 0 m. `down.sh` also ends a drill.
+
+`./drill-check.sh [blind runs] [clean runs]` proves the drill in about 50 minutes. For each cause it checks that the page stays within 0.02 m of 5.00 m for 60 s while the model reaches 15 m. It restarts the broken container and checks that the fault is still there. It kills `start` at different moments and checks that `undo` puts everything back. Then the drill picks a cause 20 times, the script names the layer from the levels alone, and the grader must agree. In 5 runs with no fault the script must answer `none`. At the end it runs `check.sh`.
+
+## The decoy: a third RTU that nobody should touch
+
+`DECOY=1 ./up.sh` starts the same demo and adds a decoy. Without `DECOY=1` nothing changes.
+
+The decoy is `rtu-3` at 10.1.1.103. It holds the logic of both gates of a second lock. This lock has its own provider, `opc-local-provider-2` at 172.16.1.3, with the same model and other pools: 4 m and 11 m. The levels, the gates and the boat move by themselves. The provider sends its values to its own multicast group (239.0.0.2:40000), so the two locks do not mix. The gateway polls `rtu-3` like the other RTUs. FUXA and Telegraf do not read it.
+
+Nobody has a reason to talk to `rtu-3`, only the gateway. So each contact from another host is a sign of an intruder. Watch it in a second terminal:
+
+```sh
+./decoy-watch.sh     # Ctrl-C ends it
+```
+
+```text
+2026-12-28T00:46:10.680Z watching rtu-3
+2026-12-28T00:46:30.472Z ALERT contact with rtu-3 from 10.1.1.222: arp request
+2026-12-28T00:46:30.472Z ALERT contact with rtu-3 from 10.1.1.222: tcp port 502
+2026-12-28T00:46:30.472Z WRITE to rtu-3: var_rtu-3_O40001 = 0.0 (via modbus)
+```
+
+- An `ALERT` line comes for each contact from a host other than the gateway: ARP, TCP, UDP, ICMP or another IP protocol, on any port. It gives the source address of the packet. The same contact gives a new line after 10 s of silence. On the provider network, only `opc-local-provider-2` may talk to `rtu-3`.
+- A `WRITE` line comes for each write that `rtu-3` got, also through the gateway. The watch reads the writes from the control port of `rtu-3` (`LOG=`) once a second. At the start it also prints the writes from before, with their own times. The write line has no address, so look at the alert lines next to it.
+- The script ends with an error when `rtu-3` stops. The script needs the image `python:3.12-slim`; Docker gets it at the first start.
+
+`rtu-3` has the DNP3 points 0 to 11 and the Modbus registers 30000 to 30009, 40000 and 40001 of `rtu-1`. The points of the upper gate and valve come after them. The lower valve is register 40001 and the upper valve is register 40003.
+
+What the decoy does not do:
+
+- Somebody who reads the HMI project can tell. FUXA gives the project to anybody at `/api/project`. It names `rtu-1` and `rtu-2` only, so `rtu-3` is on the network but on no screen. The Telegraf config shows the same.
+- An intruder who goes straight to `rtu-1` or `rtu-2` gives no alert.
+- A write through the gateway (port 4840, no password) gives a `WRITE` line and no `ALERT`, because the packets come from the gateway. A host that takes the address of the gateway gives no `ALERT` either.
+- The control port of `rtu-3` (1340) and the port of its provider (5555) have no password, as on the other RTUs. Anybody on the demo networks can read the same writes there. A write that goes straight to the provider gives no line.
+- `rtu-3` keeps the last 256 writes. In a flood of more than 256 in one second, some `WRITE` lines are missing. The `ALERT` line is not affected.
+
+`./decoy-check.sh [quiet seconds] [exercise runs]` proves the decoy in about 9 minutes. It checks these things:
+
+1. The gateway has all nodes of `rtu-3` Good. FUXA and Telegraf do not have them.
+2. In 300 s of normal running the decoy lock goes from 4 m to 11 m, the real lock goes from 5 m to 15 m, and the watch prints nothing.
+3. Each kind of contact gives one alert with the right address. Contact with the other RTUs gives none.
+4. In 10 of 10 runs a host reads all addresses from 10.1.1.1 to 10.1.1.254 over Modbus, writes 0 to the lower valve of `rtu-3`, and then writes to `rtu-1`. The alert must come before the write to `rtu-1`.
+5. A host writes 0 to both decoy valves five times a second. The decoy lock stops, and the real lock still moves from pool to pool in 20 s.
+6. The watch ends with an error when `rtu-3` stops.
+
+`check.sh`, `trace.sh` and `drill.sh` also work with the decoy. They leave `rtu-3` out.
+
+This Suricata rule should give the same alert in Malcolm. It is not tested, because there is no Suricata on this computer, so it is not in `images/malcolm-suricata/ics-mitm.rules`. Check it with `suricata -T` before you use it. The VM range has no `rtu-3`, so there it has nothing to watch yet. Suricata does not see ARP.
+
+```text
+alert ip !10.1.2.50 any -> 10.1.1.103 any (msg:"WATERWAY contact with the decoy rtu-3"; threshold:type limit, track by_src, count 1, seconds 10; classtype:attempted-recon; sid:9100030; rev:1;)
+```
 
 ## Notes
 

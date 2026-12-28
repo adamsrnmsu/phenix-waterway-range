@@ -3,13 +3,15 @@
 # real sceptre configs) -> ferrofire opc -> FUXA 1.3.1 + Telegraf, in docker.
 # Uses the waterway-arm64 inject files as they are (gateway at 10.1.2.50, RTUs at 10.1.1.101/102).
 # Env: FERROFIRE (linux arm64 binary), default ../ferrofire/dist/ferrofire next to this repo.
+#      DECOY=1 adds a decoy: rtu-3 at 10.1.1.103, with its own lock model. Watch it with ./decoy-watch.sh.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 INJ=$HERE/../../topologies/waterway-arm64/injects
 FERROFIRE=${FERROFIRE:-$HERE/../../../ferrofire/dist/ferrofire}
 FUXA_VERSION=${FUXA_VERSION:-1.3.1}
 NET=opc-local
-PNET=opc-local-prov   # provider net 172.16.1.0/24: provider .2, RTUs .101 and .102
+PNET=opc-local-prov   # provider net 172.16.1.0/24: provider .2, RTUs .101 and .102 (decoy: provider-2 .3, rtu-3 .103)
+RTUS="1 2"; [ "${DECOY:-0}" != 1 ] || RTUS="1 2 3"
 [ -x "$FERROFIRE" ] || { echo "no ferrofire binary at $FERROFIRE" >&2; exit 1; }
 "$HERE/down.sh" >/dev/null 2>&1 || true
 mkdir -p "$HERE/out" "$HERE/run"; : > "$HERE/out/metrics.influx"; chmod 1777 "$HERE/out"
@@ -21,7 +23,12 @@ cat >> "$HERE/run/telegraf.conf" <<'CONF'
   files = ["/out/metrics.influx"]
   data_format = "influx"
 CONF
-cp "$INJ/opc_gateway.json" "$INJ/fuxa_project.json" "$HERE/run/"
+cp -R "$INJ/opc_gateway.json" "$INJ/fuxa_project.json" "$HERE/fd" "$HERE/run/"   # the containers use the copies in run/; drill.sh changes them
+
+if [ "$RTUS" = "1 2 3" ]; then   # the same lock with other pools, and rtu-3 in the gateway map. Not in FUXA and not in Telegraf.
+  sed 's/lowerpool: 5.0, upperpool: 15.0/lowerpool: 4.0, upperpool: 11.0/' "$HERE/model/waterway.yaml" > "$HERE/run/decoy.yaml"
+  jq --slurpfile d "$HERE/fd/rtu-3.json" '.rtus += $d' "$INJ/opc_gateway.json" > "$HERE/run/opc_gateway.json"
+fi
 
 docker network create --subnet 10.1.0.0/16 $NET >/dev/null
 docker network create --subnet 172.16.1.0/24 $PNET >/dev/null
@@ -30,9 +37,13 @@ FFMNT=(-v "$FERROFIRE":/usr/local/bin/ferrofire:ro)
 # provider: the real waterway model, state over tcp 5555, values by UDP multicast
 docker run -d --restart=no --network $PNET --ip 172.16.1.2 --name opc-local-provider "${FFMNT[@]}" -v "$HERE/model":/model:ro ubuntu:22.04 \
   ferrofire run /model/waterway.yaml --server tcp://172.16.1.2:5555 --publish "udp://172.16.1.2;239.0.0.1:40000" >/dev/null
+# the decoy's provider has its own multicast group, so no RTU gets values of the other lock. A name server gives the container
+# names to everybody on the network, so none of them says decoy.
+[ "$RTUS" = "1 2" ] || docker run -d --restart=no --network $PNET --ip 172.16.1.3 --name opc-local-provider-2 "${FFMNT[@]}" -v "$HERE/run/decoy.yaml":/model.yaml:ro ubuntu:22.04 \
+  ferrofire run /model.yaml --server tcp://172.16.1.3:5555 --publish "udp://172.16.1.3;239.0.0.2:40000" >/dev/null
 # RTUs: SCADA net (DNP3/Modbus) and provider net (the sceptre configs read udp://172.16.1.10x and write tcp://172.16.1.2:5555)
-for n in 1 2; do
-  docker create --restart=no --network $NET --ip 10.1.1.10$n --name opc-local-rtu-$n -w /tmp "${FFMNT[@]}" -v "$HERE/fd":/fd:ro ubuntu:22.04 \
+for n in $RTUS; do
+  docker create --restart=no --network $NET --ip 10.1.1.10$n --name opc-local-rtu-$n -w /tmp "${FFMNT[@]}" -v "$HERE/run/fd":/fd:ro ubuntu:22.04 \
     ferrofire field-device --file /fd/rtu-$n.xml --control tcp://0.0.0.0:1340 >/dev/null
   docker network connect --ip 172.16.1.10$n $PNET opc-local-rtu-$n
   docker start opc-local-rtu-$n >/dev/null
