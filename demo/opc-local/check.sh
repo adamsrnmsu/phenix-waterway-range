@@ -1,25 +1,16 @@
 #!/bin/bash
 # Scripted proof against a running ./up.sh (the real waterway model and the real sceptre RTU logic). Exit non-zero on the first failed check.
 set -u
-HERE=$(cd "$(dirname "$0")" && pwd)
-PROJ=$HERE/run/fuxa_project.json
+. "$(dirname "$0")/lib.sh"
 OUT=$HERE/out/metrics.influx
-FUXA=http://127.0.0.1:1881
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "ok: $*"; }
-opc() { docker exec opc-local-gw ferrofire opc "$@"; }
-tid() { jq -r --arg n "$1" '.devices.d_opc.tags[] | select(.name==$n) | .id' "$PROJ"; }
-# one FUXA value by tag name (REST, the runtime's current value)
-fv() { curl -fs -m 5 -G --data-urlencode "ids=[\"$(tid "$1")\"]" $FUXA/api/getTagValue | jq -r '.[0].value'; }
 # the HMI path: socket device-values cmd set
 fset() { docker exec -e NODE_PATH=/opt/fuxa/node_modules opc-local-fuxa node /demo/fuxa-io.js set "$(tid "$1")" "$2" >/dev/null; }
-rtu() { docker exec opc-local-gw ferrofire probe --server "tcp://$1:1340" read "$2" | sed 's/.*=//'; }
-near() { awk -v a="$1" -v b="$2" 'BEGIN{d=a-b; exit !(d<0.01 && d>-0.01)}'; }
 status() { opc read "$1" | awk -F'\t' '{print $3}'; }
 # DNP3 commands at analog output 3 with value $1 in the rtu-1 event log. grep -c prints 0 and exits 1 when nothing
 # matches: no '|| echo 0', or the count reads "0 0".
 cmds() { local n; n=$(docker exec opc-local-rtu-1 grep -c "command at address 3 with value $1\\." /tmp/rtu-1-dnp3-outstation.log 2>/dev/null); echo "${n:-0}"; }
-wait_for() { local n=$1; for _ in $(seq 1 "$n"); do eval "$2" && return 0; sleep 1; done; return 1; }
 # load the FUXA project with this sampling time (ms) and wait until FUXA runs it. The POST restarts the FUXA runtime, so curl
 # may get an empty reply: judge by reading the project back.
 sampling() {
@@ -56,7 +47,7 @@ wait_for 10 '[ "$(cmds $w)" -gt "$n0" ]' || fail "the FUXA write rtu-1.lowergate
 ok "FUXA write rtu-1.lowergate.open=$w -> DNP3 analog output 3 command in the rtu-1 event log (output was $c)"
 sleep 3; echo "info: 3 s later var_rtu-1_O3 = $(o3) (the RTU logic owns the gate and valve outputs; a write is overwritten within about 1 cycle)"
 st=$(opc write rtu-2.uppergate.open 0); echo "$st" | grep -q Good || fail "opc write: $st"
-opc ls | grep -c Good | grep -qx 20 || fail "opc ls: not 20 Good nodes"
+opc ls | grep -v '=rtu-3\.' | grep -c Good | grep -qx 20 || fail "opc ls: not 20 Good nodes"   # rtu-3: the decoy of DECOY=1 ./up.sh
 ok "ferrofire opc ls (20 Good), write rtu-2.uppergate.open accepted (Good)"
 
 # 3. the real waterway: pools never change, only the lock level moves (only while a valve is open, toward that pool),
