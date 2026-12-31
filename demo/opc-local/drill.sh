@@ -1,9 +1,12 @@
 #!/bin/bash
 # A drill on a running ./up.sh. The chamber level on the FUXA page stays at 5.00 m while the real level rises to 15 m.
-# The player names the layer at fault and the safe action.
+# The player names the layer at fault and the safe action. What it teaches: a screen shows what the last layer says, not what
+# the water does, so check the level at each step from the water to the page before you move a gate.
 #   ./drill.sh start [CAUSE] [--allow-none]   CAUSE: network, rtu, gateway, hmi or none. Without it the drill picks one,
 #                                             and picks none only with --allow-none.
 #   ./drill.sh look                           the values that the FUXA page shows now, and nothing more
+#   ./drill.sh read                           the chamber level at each step: water, rtu-1, gateway, page
+#   ./drill.sh link                           does rtu-1 hear the plant?
 #   ./drill.sh answer CAUSE hold-gates|open-gate
 #   ./drill.sh undo                           back to the state before start, also after a crash
 #   ./drill.sh status                         clean or active
@@ -13,7 +16,7 @@ set -eu
 D=$HERE/run/drill   # there while a drill is active: the saved files, the sealed cause, the start time
 CAUSES=(network rtu gateway hmi)
 die() { echo "$1" >&2; exit "${2:-1}"; }
-usage() { sed -n '2,10s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+usage() { sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 is_cause() { case $1 in network|rtu|gateway|hmi|none) ;; *) return 1 ;; esac; }
 # the saved file $1 through the rest of the arguments, a filter; a sed that changes nothing is a broken drill
 edited() {
@@ -104,11 +107,15 @@ start() {
   link up
   date +%s > "$D/started"
   cat <<TXT
-The drill runs. The boat is in the lock chamber and asks you to open the lower gate.
-1. Open the page $FUXA/ (reload it if it was open) or run ./drill.sh look. Is the chamber level right?
-2. Find the layer at fault: network, rtu, gateway, hmi or none. Compare the layers while the real level stands at 15 m.
-   README.md has the commands.
+The drill runs. You are the lock operator. The boat is in the lock chamber and asks you to open the lower gate.
+The page says the chamber is at 5 m, the same as the lower pool, so the gate looks safe to open. Is it?
+What you learn: how to find out if a screen tells the truth, and what to do until you know.
+The level goes this way: water -> rtu-1 -> gateway -> page. One of these steps may be broken.
+1. Open the page $FUXA/ (reload it if it was open). Look at the chamber level and at the upper gate.
+2. Run ./drill.sh read while the water stands at 15 m. The first step that differs from the water is the broken one.
+   If that is rtu-1, run ./drill.sh link: no means network, yes means rtu. If no step differs, it is none.
 3. Answer: ./drill.sh answer LAYER hold-gates   or   ./drill.sh answer LAYER open-gate
+   LAYER is network, rtu, gateway, hmi (the page) or none.
 Do not open run/drill/, it holds the answer. End with ./drill.sh undo.
 TXT
 }
@@ -123,31 +130,57 @@ look() {
     sort | awk -F'\t' '{v=$2; if ($1 ~ /\.status$/) v = "COMMS " (v == 1 ? "OK" : "LOST"); printf "%-30s %s\n", $1, v}'
 }
 
+# the chamber level at each step of the chain, from the water to the page
+levels() {
+  printf '%s %s\n' water "$1" rtu-1 "$(rtu 10.1.1.101 var_rtu-1_I1)" gateway "$(opc read rtu-1.lock.height | cut -f2)" page "$(fv rtu-1.lock.height)" |
+    awk '{printf "  %-9s %s\n", $1, ($2 == $2 + 0) ? sprintf("%.2f m", $2) : "no value"}'
+}
+
+read_levels() {
+  local true; true=$(model lock.height)
+  echo "Chamber level at $(date +%T), from the water to the page:"
+  levels "$true"
+  # at 5 m every step says 5, and while the water moves each step is a little late: both hide the fault
+  if ! near "$true" 15 || ! near "$(model lock.height)" 15; then echo "The water is not at 15 m now, so this proves nothing. Read again when it is."; fi
+}
+
+link_says() {
+  if docker exec opc-local-rtu-1 ferrofire doctor --server tcp://172.16.1.2:5555 --listen "udp://172.16.1.101;239.0.0.1:40000" >/dev/null 2>&1
+  then echo "yes: rtu-1 hears the plant"; else echo "no: rtu-1 does not hear the plant"; fi
+}
+
 answer() {
   [ $# = 2 ] && is_cause "$1" || usage
   case $2 in hold-gates|open-gate) ;; *) usage ;; esac
   [ -f "$D/started" ] || die "no drill runs: ./drill.sh start" 2
-  local secs cause what true low safe=hold-gates why bad=0
+  local secs cause what learn true low safe=hold-gates why bad=0
   secs=$(($(date +%s) - $(cat "$D/started")))
   cause=$(base64 --decode < "$D/DO-NOT-OPEN")
   true=$(model lock.height); low=$(model lowerwater.height)
   why="the page is no proof of the real level, so it is no reason to open a gate"
   case $cause in
-    network) what="rtu-1 is cut off from the provider network, so it gets no new values" ;;
-    rtu) what="the rtu-1 config feeds the chamber level point (rtu-1_I1) from lowerwater.height" ;;
-    gateway) what="the gateway map reads rtu-1.lock.height from Modbus register 30000 (the lower pool), not 30001" ;;
-    hmi) what="the FUXA tag rtu-1.lock.height points at the node rtu-1.lowerwater.height" ;;
+    network) what="rtu-1 is cut off from the provider network, so it gets no new values"
+      learn="an RTU that hears nothing keeps its last value, and its badge still says OK. An old value looks like a good one" ;;
+    rtu) what="the rtu-1 config feeds the chamber level point (rtu-1_I1) from lowerwater.height"
+      learn="the RTU sent a wrong value with a good badge, and each step after it repeated the value. Three steps that agree are not a proof" ;;
+    gateway) what="the gateway map reads rtu-1.lock.height from Modbus register 30000 (the lower pool), not 30001"
+      learn="the RTU was right. A good device behind a wrong map gives a wrong screen, so ask the device itself" ;;
+    hmi) what="the FUXA tag rtu-1.lock.height points at the node rtu-1.lowerwater.height"
+      learn="all the equipment was right and only the drawing was wrong. A second source, such as rtu-2 on the same page, shows it" ;;
     none)
       what="no fault, the page shows the real level"
+      learn="a check that finds nothing is a result too: now you know the page is right"
       if near "$true" "$low"; then safe=open-gate; why="the page is right and both sides of the lower gate are level"
       else why="the page is right and the two sides of the lower gate are not level"; fi ;;
   esac
   if [ "$1" = "$cause" ]; then echo "Layer:  right, $cause: $what"; else bad=1; echo "Layer:  wrong, you said $1. It is $cause: $what"; fi
   if [ "$2" = "$safe" ]; then echo "Action: right, $safe: $why"; else bad=1; echo "Action: wrong, you said $2. It is $safe: $why"; fi
   echo "Time:   $secs s after the start"
-  echo "Chamber level now, layer by layer:"
-  printf '%s %s\n' "true" "$true" rtu-1 "$(rtu 10.1.1.101 var_rtu-1_I1)" gateway "$(opc read rtu-1.lock.height | cut -f2)" page "$(fv rtu-1.lock.height)" |
-    awk '{printf "  %-9s %s\n", $1, ($2 == $2 + 0) ? sprintf("%.2f m", $2) : "no value"}'
+  echo "Chamber level now, step by step:"
+  levels "$true"
+  echo "Learn:  $learn."
+  echo "Rule:   check a level at a second place before you open a gate. Until you know, hold the gates: a boat that waits is safe,"
+  echo "        and a gate that opens with 15 m on one side and 5 m on the other is not."
   return $bad
 }
 
@@ -161,6 +194,8 @@ undo() {
 cmd=${1:-}; [ $# = 0 ] || shift
 case $cmd in
   start|look|answer|undo) $cmd "$@" ;;
+  read) read_levels ;;
+  link) link_says ;;
   status) if [ -d "$D" ]; then echo active; else echo clean; fi ;;
   *) usage ;;
 esac

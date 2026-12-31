@@ -79,9 +79,17 @@ FUXA does not read the OPC status code. It shows the last value of a Bad node wi
 
 `drill.sh` breaks one layer of the running demo. The FUXA page then shows the lock chamber at 5.00 m while the real level rises to 15 m. You name the layer at fault and choose a safe action.
 
+What a player learns:
+
+- A screen shows what the last layer says. It does not show what the water does. A good comms badge does not prove a value.
+- To find a wrong value, read it at each step from the water to the page. The first step that differs is the broken one.
+- Until you know the real level, hold the gates. A boat that waits is safe. A gate that opens between 15 m and 5 m is not.
+
 ```sh
 ./drill.sh start                    # picks a cause; add --allow-none to make "no fault" possible too
 ./drill.sh look                     # the values that the FUXA page shows now
+./drill.sh read                     # the chamber level at each step: water, rtu-1, gateway, page
+./drill.sh link                     # does rtu-1 hear the plant?
 ./drill.sh answer LAYER ACTION      # for example: ./drill.sh answer hmi hold-gates
 ./drill.sh undo                     # back to the state before start, also after a crash
 ./drill.sh status                   # clean or active
@@ -99,9 +107,9 @@ FUXA does not read the OPC status code. It shows the last value of a Bad node wi
 
 ACTION is `hold-gates` or `open-gate`, for the lower gate. With a fault, `hold-gates` is right, because the page is no proof of the level. With no fault, `open-gate` is right only while the chamber is level with the lower pool.
 
-`answer` says if the layer and the action are right, and prints the real level and the level at the RTU, the gateway and the page. It gives the cause away, so only the first answer counts. The exit code is 0 when both are right.
+`answer` says if the layer and the action are right, and prints the real level and the level at the RTU, the gateway and the page. It also says what this fault teaches. It gives the cause away, so only the first answer counts. The exit code is 0 when both are right.
 
-To find the layer, compare the level at each step of the chain with the model:
+To find the layer, run `./drill.sh read` while the water stands at 15 m, and `./drill.sh link` if `rtu-1` differs. To do the same by hand:
 
 1. Read the model until it says 15 m. It stays there for about 50 seconds.
 2. Read `rtu-1`, the gateway and the page (`./drill.sh look`).
