@@ -1,4 +1,4 @@
-# sceptre-bennu v2026.12.03 Dockerfile + one deviation. Build from a clean tag export:
+# sceptre-bennu v2026.12.03 Dockerfile + one deviation (aarch64 only). Also builds bennu:amd64 (images/bennu-amd64-overlay.sh). Build from a clean tag export:
 #   git -C ~/git/sceptre-bennu archive v2026.12.03 | tar -x -C .build/bennu-src-v2026.12.03
 #   docker build -f images/docker/bennu-arm64.Dockerfile -t bennu:arm64 .build/bennu-src-v2026.12.03
 # Upstream now builds pyzmq against the draft libzmq and no longer vendors an x86 libzmq.a, so the
@@ -74,7 +74,7 @@ WORKDIR /tmp/bennu/src/pybennu
 # cmake_minimum_required is < 3.5, which CMake 4 (Ubuntu 26.04) rejects; the variable is ignored by older CMake.
 # ZMQ_PREFIX/ZMQ_DRAFT_API: build pyzmq against the draft-enabled libzmq above (RADIO/DISH need it); the python3 check fails the build if pyzmq lacks draft support.
 # DEVIATION: dss-python (opendssdirect.py) has no aarch64 wheel; only the OpenDSS power solver needs it, not the waterway range.
-RUN sed -i '/opendssdirect/d' pyproject.toml \
+RUN { [ "$(uname -m)" != aarch64 ] || sed -i '/opendssdirect/d' pyproject.toml; } \
   && ZMQ_PREFIX=/usr/local ZMQ_DRAFT_API=1 CMAKE_POLICY_VERSION_MINIMUM=3.5 pipx run uv pip install --no-cache --system-certs --system . \
   && python3 -c "import sys, zmq; sys.exit(0 if zmq.DRAFT_API else 1)"
 
