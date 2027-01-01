@@ -24,6 +24,8 @@ cat >> "$HERE/run/telegraf.conf" <<'CONF'
   data_format = "influx"
 CONF
 cp -R "$INJ/opc_gateway.json" "$INJ/fuxa_project.json" "$HERE/fd" "$HERE/run/"   # the containers use the copies in run/; drill.sh changes them
+# the two RTUs of the real lock may go back in time with the provider: ./rewind.sh
+for n in 1 2; do sed "s#<name>rtu-$n</name>#&<control rewind=\"true\"/>#" "$HERE/fd/rtu-$n.xml" > "$HERE/run/fd/rtu-$n.xml"; done
 
 if [ "$RTUS" = "1 2 3" ]; then   # the same lock with other pools, and rtu-3 in the gateway map. Not in FUXA and not in Telegraf.
   sed 's/lowerpool: 5.0, upperpool: 15.0/lowerpool: 4.0, upperpool: 11.0/' "$HERE/model/waterway.yaml" > "$HERE/run/decoy.yaml"
@@ -36,7 +38,7 @@ ff() { docker run -d --restart=no --network $NET "$@"; }
 FFMNT=(-v "$FERROFIRE":/usr/local/bin/ferrofire:ro)
 # provider: the real waterway model, state over tcp 5555, values by UDP multicast
 docker run -d --restart=no --network $PNET --ip 172.16.1.2 --name opc-local-provider "${FFMNT[@]}" -v "$HERE/model":/model:ro ubuntu:22.04 \
-  ferrofire run /model/waterway.yaml --server tcp://172.16.1.2:5555 --publish "udp://172.16.1.2;239.0.0.1:40000" >/dev/null
+  ferrofire run /model/waterway.yaml --rewind --server tcp://172.16.1.2:5555 --publish "udp://172.16.1.2;239.0.0.1:40000" >/dev/null
 # the decoy's provider has its own multicast group, so no RTU gets values of the other lock. A name server gives the container
 # names to everybody on the network, so none of them says decoy.
 [ "$RTUS" = "1 2" ] || docker run -d --restart=no --network $PNET --ip 172.16.1.3 --name opc-local-provider-2 "${FFMNT[@]}" -v "$HERE/run/decoy.yaml":/model.yaml:ro ubuntu:22.04 \

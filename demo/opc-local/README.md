@@ -20,6 +20,7 @@ The demo makes a Docker network with subnet `10.1.0.0/16`. The provider network 
 ```sh
 ./up.sh      # first run installs FUXA from npm into the volume opc-local-fuxa-npm
 ./check.sh   # the scripted proof, exit code 0 when all pass
+./rewind.sh 30   # put the lock, the boat and both RTUs back 30 seconds, or as far as they can go; the FUXA page follows
 ./down.sh    # remove containers and networks (the npm volume stays)
 ```
 
@@ -29,7 +30,7 @@ Only these host ports are open, on 127.0.0.1: FUXA on 1881 and OPC UA on 4840.
 
 `model/waterway.yaml` is a copy of `models/waterway.yaml` in the ferrofire repo.
 
-`fd/rtu-1.xml` and `fd/rtu-2.xml` are the files that the phenix sceptre app generates for the waterway experiment. `up.sh` copies them to `run/fd/`, and the RTUs read the copies. They are in `/phenix/experiments/waterway/sceptre/<rtu>/config.xml` on "the rig". Only a header comment is new.
+`fd/rtu-1.xml` and `fd/rtu-2.xml` are the files that the phenix sceptre app generates for the waterway experiment. `up.sh` copies them to `run/fd/`, and the RTUs read the copies. They are in `/phenix/experiments/waterway/sceptre/<rtu>/config.xml` on "the rig". Only a header comment is new. In the copies, `up.sh` also adds `<control rewind="true"/>`, so that the RTUs can go back in time with the model.
 
 - The pools never change. The lower pool is 5 m. The upper pool is 15 m.
 - The lock level moves at 0.5 m/s toward the lower pool when the lower valve is open. It moves toward the upper pool when the upper valve is open.
@@ -87,6 +88,7 @@ What a player learns:
 
 ```sh
 ./drill.sh start                    # picks a cause; add --allow-none to make "no fault" possible too
+./drill.sh coach                    # again: where to look on the page, and for how long
 ./drill.sh look                     # the values that the FUXA page shows now
 ./drill.sh read                     # the chamber level at each step: water, rtu-1, gateway, page
 ./drill.sh link                     # does rtu-1 hear the plant?
@@ -95,7 +97,21 @@ What a player learns:
 ./drill.sh status                   # clean or active
 ```
 
-`start` takes about 25 seconds. It restarts the plant and waits until the boat is in the chamber and the lower gate is shut, just before the chamber fills. An instructor can name the cause, for example `./drill.sh start network`. The drill needs the small image `alpine`; Docker gets it at the first start.
+`start` takes about 25 seconds. It restarts the plant and waits until the boat is in the chamber and the lower gate is shut, just before the chamber fills. An instructor can name the cause, for example `./drill.sh start network`. Then the coach runs for about 45 seconds.
+
+The coach shows you where to look, on the FUXA page itself. A flashing green box with an arrow stands around the values of this step. A text under the Telemetry list says what to look for, and counts down how long to watch:
+
+| Step | Time | Look at |
+| --- | --- | --- |
+| 1 | about 20 s | `rtu-1.boat.location`: the boat sails to the chamber |
+| 2 | about 23 s | `rtu-2.uppervalve.open` and `rtu-1.lock.height`: water runs in, so the level must rise |
+| 3 | 12 s | `rtu-1.lock.height` and `rtu-2.lock.height`: two sensors in the same water |
+| 4 | 8 s | the two comms badges: they do not prove a value |
+| 5 | until your answer | `rtu-1.lock.height`: run `./drill.sh read` |
+
+The words and the times are the same for every cause. The box does not flash when your computer asks for reduced motion. For a drill without help, use `./drill.sh start --no-coach`. The steps are in `coach.jq`. `start` puts them in the FUXA project of the drill only, and `undo` takes them out.
+
+The drill needs the small image `alpine`; Docker gets it at the first start.
 
 | LAYER | The fault |
 | --- | --- |
@@ -109,7 +125,7 @@ ACTION is `hold-gates` or `open-gate`, for the lower gate. With a fault, `hold-g
 
 `answer` says if the layer and the action are right, and prints the real level and the level at the RTU, the gateway and the page. It also says what this fault teaches. It gives the cause away, so only the first answer counts. The exit code is 0 when both are right.
 
-To find the layer, run `./drill.sh read` while the water stands at 15 m, and `./drill.sh link` if `rtu-1` differs. To do the same by hand:
+To find the layer, run `./drill.sh read`, and `./drill.sh link` if `rtu-1` differs. `read` waits until the water stands at 15 m, 90 seconds at most. To do the same by hand:
 
 1. Read the model until it says 15 m. It stays there for about 50 seconds.
 2. Read `rtu-1`, the gateway and the page (`./drill.sh look`).
@@ -141,7 +157,7 @@ What can give the answer away:
 
 `undo` puts back the files, the FUXA project and the network, and restarts the four containers. The boat starts again at 0 m. `down.sh` also ends a drill.
 
-`./drill-check.sh [blind runs] [clean runs]` proves the drill in about 50 minutes. For each cause it checks that the page stays within 0.02 m of 5.00 m for 60 s while the model reaches 15 m. It restarts the broken container and checks that the fault is still there. It kills `start` at different moments and checks that `undo` puts everything back. Then the drill picks a cause 20 times, the script names the layer from the levels alone, and the grader must agree. In 5 runs with no fault the script must answer `none`. At the end it runs `check.sh`.
+`./drill-check.sh [blind runs] [clean runs]` proves the drill in about 50 minutes. For each cause it checks that the page stays within 0.02 m of 5.00 m for 60 s while the model reaches 15 m, that the coach goes through its steps on the page, and that its text is the same for each cause. It restarts the broken container and checks that the fault is still there. It kills `start` at different moments and checks that `undo` puts everything back. Then the drill picks a cause 20 times, the script names the layer from the levels alone, and the grader must agree. In 5 runs with no fault the script must answer `none`. At the end it runs `check.sh`.
 
 ## The decoy: a third RTU that nobody should touch
 
@@ -165,6 +181,8 @@ Nobody has a reason to talk to `rtu-3`, only the gateway. So each contact from a
 - An `ALERT` line comes for each contact from a host other than the gateway: ARP, TCP, UDP, ICMP or another IP protocol, on any port. It gives the source address of the packet. The same contact gives a new line after 10 s of silence. On the provider network, only `opc-local-provider-2` may talk to `rtu-3`.
 - A `WRITE` line comes for each write that `rtu-3` got, also through the gateway. The watch reads the writes from the control port of `rtu-3` (`LOG=`) once a second. At the start it also prints the writes from before, with their own times. The write line has no address, so look at the alert lines next to it.
 - The script ends with an error when `rtu-3` stops. The script needs the image `python:3.12-slim`; Docker gets it at the first start.
+
+The Range view of ferrofire Studio shows the same thing as a picture, when the range file marks `rtu-3` with `decoy: true`. At a contact, `rtu-3` turns red and says which address it was, and an alert stands above the write list.
 
 `rtu-3` has the DNP3 points 0 to 11 and the Modbus registers 30000 to 30009, 40000 and 40001 of `rtu-1`. The points of the upper gate and valve come after them. The lower valve is register 40001 and the upper valve is register 40003.
 

@@ -4,7 +4,8 @@
 # Exit code: not 0 when rtu-3 does not run or stops, because then nobody watches.
 # It runs in the network of rtu-3 itself, so it sees each packet as rtu-3 gets it and has no address of its own on the network.
 set -eu
-exec docker run --rm -i --name opc-local-decoy-watch --network container:opc-local-rtu-3 python:3.12-slim python3 -I - <<'PY'
+# --init: as process 1, python would not end on a TERM, and the container would stay
+exec docker run --rm -i --init --name opc-local-decoy-watch --network container:opc-local-rtu-3 python:3.12-slim python3 -I - <<'PY'
 import json, select, socket, struct, sys, time
 from datetime import datetime, timezone
 
